@@ -62,7 +62,7 @@ export class MaintenanceComponent implements OnInit {
   errorMessage = signal<string | null>(null);
   uploadError = signal<string | null>(null);
   private readonly destroyRef = inject(DestroyRef);
-  private readonly uploadScope = new Subject<void>();
+  private readonly documentScope = new Subject<void>();
   private uploadRetryAt = new Map<string, number>();
 
   fleets = signal<Fleet[]>([]);
@@ -173,7 +173,7 @@ export class MaintenanceComponent implements OnInit {
   }
 
   onFleetChange(fleetId: string): void {
-    this.uploadScope.next();
+    this.documentScope.next();
     this.uploadError.set(null);
     this.selectedFleetId.set(fleetId);
     this.fleetContextService.setSelectedFleetId(fleetId);
@@ -210,7 +210,7 @@ export class MaintenanceComponent implements OnInit {
   }
 
   onVehicleChange(vehicleId: string): void {
-    this.uploadScope.next();
+    this.documentScope.next();
     this.uploadError.set(null);
     this.selectedVehicleId.set(vehicleId);
 
@@ -368,7 +368,7 @@ export class MaintenanceComponent implements OnInit {
     this.vehicleDocumentService
       .uploadMaintenanceDocument(record.id, file, selectedType)
       .pipe(
-        takeUntil(this.uploadScope),
+        takeUntil(this.documentScope),
         takeUntilDestroyed(this.destroyRef),
         finalize(() => {
           this.uploadingMaintenanceDocument.set(null);
@@ -393,29 +393,32 @@ export class MaintenanceComponent implements OnInit {
   }
 
   downloadDocument(document: VehicleDocument): void {
-    this.vehicleDocumentService.downloadDocument(document.id).subscribe({
-      next: (response) => {
-        const blob = response.body;
+    this.vehicleDocumentService
+      .downloadDocument(document.id)
+      .pipe(takeUntil(this.documentScope), takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => {
+          const blob = response.body;
 
-        if (!blob) {
-          this.errorMessage.set('Unable to download document.');
-          return;
-        }
+          if (!blob) {
+            this.errorMessage.set('Unable to download document.');
+            return;
+          }
 
-        const url = window.URL.createObjectURL(blob);
-        const anchor = window.document.createElement('a');
+          const url = window.URL.createObjectURL(blob);
+          const anchor = window.document.createElement('a');
 
-        anchor.href = url;
-        anchor.download = document.originalFileName;
-        anchor.click();
+          anchor.href = url;
+          anchor.download = document.originalFileName;
+          anchor.click();
 
-        window.URL.revokeObjectURL(url);
-      },
-      error: (err) => {
-        // this.errorMessage.set('Unable to download document.');
-        this.notificationService.error(err?.error?.message ?? 'Unable to download document.');
-      },
-    });
+          window.URL.revokeObjectURL(url);
+        },
+        error: (err) => {
+          // this.errorMessage.set('Unable to download document.');
+          this.notificationService.error(err?.error?.message ?? 'Unable to download document.');
+        },
+      });
   }
 
   deleteDocument(document: VehicleDocument, record: MaintenanceRecord): void {
