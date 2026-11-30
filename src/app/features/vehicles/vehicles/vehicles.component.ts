@@ -1,5 +1,7 @@
 import { PILOT_PRESENTATION } from '../../../core/config/pilot-presentation';
-import { Component, inject, OnInit, signal } from '@angular/core';
+import { Component, DestroyRef, inject, OnInit, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subject, takeUntil } from 'rxjs';
 import { CommonModule } from '@angular/common';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router } from '@angular/router';
@@ -44,6 +46,8 @@ import {NotificationService} from '../../../core/services/notification.service';
 })
 export class VehiclesComponent implements OnInit {
   readonly pilotPresentation = inject(PILOT_PRESENTATION);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly vehicleLoadScope = new Subject<void>();
   loading = signal(false);
   saving = signal(false);
   errorMessage = signal<string | null>(null);
@@ -135,23 +139,28 @@ export class VehiclesComponent implements OnInit {
   onFleetChange(fleetId: string): void {
     this.selectedFleetId.set(fleetId);
     this.fleetContextService.setSelectedFleetId(fleetId);
+    this.vehicles.set([]);
     this.loadVehicles(fleetId);
   }
 
   loadVehicles(fleetId: string): void {
+    this.vehicleLoadScope.next();
     this.loading.set(true);
     this.errorMessage.set(null);
 
-    this.vehicleService.getFleetVehicles(fleetId).subscribe({
-      next: vehicles => {
-        this.vehicles.set(vehicles);
-        this.loading.set(false);
-      },
-      error: () => {
-        this.loading.set(false);
-        this.errorMessage.set('Unable to load vehicles.');
-      }
-    });
+    this.vehicleService
+      .getFleetVehicles(fleetId)
+      .pipe(takeUntil(this.vehicleLoadScope), takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: vehicles => {
+          this.vehicles.set(vehicles);
+          this.loading.set(false);
+        },
+        error: () => {
+          this.loading.set(false);
+          this.errorMessage.set('Unable to load vehicles.');
+        }
+      });
   }
 
   createVehicle(): void {
