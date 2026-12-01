@@ -1,5 +1,6 @@
 import { Injectable } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpContext } from '@angular/common/http';
+import { LOCAL_FAILURE_FEEDBACK } from '../http/http-failure';
 import { Observable, map } from 'rxjs';
 
 import { environment } from '../../../environments/environment';
@@ -35,7 +36,8 @@ export class VehicleService {
   ): Observable<Vehicle> {
     return this.http.post<Vehicle>(
       `${environment.apiBaseUrl}/fleets/${fleetId}/vehicles`,
-      request
+      request,
+      { context: new HttpContext().set(LOCAL_FAILURE_FEEDBACK, true) }
     );
   }
 

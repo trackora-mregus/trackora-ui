@@ -1,4 +1,5 @@
 import { PILOT_PRESENTATION } from '../../../core/config/pilot-presentation';
+import { classifyHttpFailure, failureText } from '../../../core/http/http-failure';
 import { Component, DestroyRef, inject, OnInit, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subject, takeUntil } from 'rxjs';
@@ -48,6 +49,7 @@ export class VehiclesComponent implements OnInit {
   readonly pilotPresentation = inject(PILOT_PRESENTATION);
   private readonly destroyRef = inject(DestroyRef);
   private readonly vehicleLoadScope = new Subject<void>();
+  private fleetSelectionVersion = 0;
   loading = signal(false);
   saving = signal(false);
   errorMessage = signal<string | null>(null);
@@ -124,6 +126,7 @@ export class VehiclesComponent implements OnInit {
         const selectedFleet =
           fleets.find(fleet => fleet.id === savedFleetId) ?? fleets[0];
 
+        if (this.selectedFleetId() !== selectedFleet.id) this.fleetSelectionVersion++;
         this.selectedFleetId.set(selectedFleet.id);
         this.fleetContextService.setSelectedFleetId(selectedFleet.id);
 
@@ -137,6 +140,7 @@ export class VehiclesComponent implements OnInit {
   }
 
   onFleetChange(fleetId: string): void {
+    if (this.selectedFleetId() !== fleetId) this.fleetSelectionVersion++;
     this.selectedFleetId.set(fleetId);
     this.fleetContextService.setSelectedFleetId(fleetId);
     this.vehicles.set([]);
@@ -177,11 +181,20 @@ export class VehiclesComponent implements OnInit {
       return;
     }
 
+    // Keep the POST alive; only its originating selection may update this view.
+    const selectionVersion = this.fleetSelectionVersion;
+    const isCurrentSelection = () =>
+      !this.destroyRef.destroyed &&
+      this.selectedFleetId() === fleetId &&
+      this.fleetSelectionVersion === selectionVersion;
+
     this.saving.set(true);
     this.errorMessage.set(null);
 
     this.vehicleService.createVehicle(fleetId, this.form.getRawValue()).subscribe({
       next: vehicle => {
+        this.saving.set(false);
+        if (!isCurrentSelection()) return;
         this.vehicles.update(current => [vehicle, ...current]);
         this.form.reset({
           vin: '',
@@ -191,13 +204,14 @@ export class VehiclesComponent implements OnInit {
           licensePlate: '',
           currentMileage: 0
         });
-        this.saving.set(false);
         this.notificationService.success('Vehicle created successfully.');
       },
-      error: () => {
+      error: (error: unknown) => {
         this.saving.set(false);
-        this.errorMessage.set('Unable to create vehicle.');
-        this.notificationService.error('Unable to create vehicle.');
+        if (!isCurrentSelection()) return;
+        const message = failureText(classifyHttpFailure(error));
+        this.errorMessage.set(message);
+        this.notificationService.error(message);
       }
     });
   }
