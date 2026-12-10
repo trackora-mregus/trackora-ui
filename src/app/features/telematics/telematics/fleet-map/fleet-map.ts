@@ -129,8 +129,11 @@ export class FleetMapComponent implements AfterViewInit, OnDestroy {
     this.trackingSubscription = this.trackingService.watch(fleetId)
       .subscribe(state => {
         this.tracking.set(state);
-        if (state.phase === 'denied' || state.phase === 'signed-out') {
+        if (state.phase === 'denied' || state.phase === 'signed-out' ||
+            state.phase === 'rechecking' || state.phase === 'unresolved') {
           this.clearTrackingView();
+          this.fitted = false;
+          this.map?.setView([28.5383, -81.3792], 8, { animate: false });
           return;
         }
         this.locations.set(state.locations);
@@ -162,6 +165,7 @@ export class FleetMapComponent implements AfterViewInit, OnDestroy {
     this.tripPage.set(0);
     this.tripTotalPages.set(0);
     this.selectedVehicleId.set(null);
+    this.playbackPoints = [];
     this.stopTripPlayback();
     this.routeLayer.clearLayers();
   }
@@ -182,6 +186,7 @@ export class FleetMapComponent implements AfterViewInit, OnDestroy {
   }
 
   showTrip(trip: VehicleTrip): void {
+    if (!this.canRequestHistory()) return;
     this.historyCancel.next();
     this.stopTripPlayback();
     this.selectedTrip.set(trip);
@@ -232,7 +237,7 @@ export class FleetMapComponent implements AfterViewInit, OnDestroy {
            `))
             .addTo(this.routeLayer);
         });
-      }, error: (error: { status?: number }) => this.handleScopeFailure(error) });
+      }, error: (error: { status?: number }) => this.handleHistoryFailure(error) });
   }
 
   playTrip(): void {
@@ -435,11 +440,18 @@ export class FleetMapComponent implements AfterViewInit, OnDestroy {
     });
   }
 
-  private handleScopeFailure(error: { status?: number }): void {
-    if ([401, 403, 404].includes(error.status ?? 0)) this.trackingService.deny(this.fleetId);
+  private canRequestHistory(): boolean {
+    return this.tracking().phase === 'ready' || this.tracking().phase === 'warning';
+  }
+
+  private handleHistoryFailure(error: { status?: number }): void {
+    if (![401, 403, 404].includes(error.status ?? 0)) return;
+    this.closeTripsPanel();
+    this.trackingService.recheckAccess(this.fleetId);
   }
 
   private loadTrips(vehicleId: string): void {
+    if (!this.canRequestHistory()) return;
     this.historyCancel.next();
 
     const start =
@@ -467,7 +479,7 @@ export class FleetMapComponent implements AfterViewInit, OnDestroy {
           this.tripTotalPages.set(response.totalPages ?? 0);
         },
         error: err => {
-          this.handleScopeFailure(err);
+          this.handleHistoryFailure(err);
         }
       });
   }
@@ -515,6 +527,8 @@ export class FleetMapComponent implements AfterViewInit, OnDestroy {
   }
 
   private showVehicleHistory(vehicle: FleetTelematicsLocation): void {
+    if (!this.canRequestHistory()) return;
+    this.historyCancel.next();
     const start = this.toIsoFromDatetimeLocal(this.historyStart());
     const end = this.toIsoFromDatetimeLocal(this.historyEnd());
 
@@ -552,7 +566,7 @@ export class FleetMapComponent implements AfterViewInit, OnDestroy {
           padding: [40, 40]
         });
       }
-    }, error: (error: { status?: number }) => this.handleScopeFailure(error) });
+    }, error: (error: { status?: number }) => this.handleHistoryFailure(error) });
   }
 
   private toDatetimeLocal(date: Date): string {

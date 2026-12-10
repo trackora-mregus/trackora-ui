@@ -93,11 +93,14 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
       const subscription = untracked(() => this.trackingService.watch(fleet).subscribe(snapshot => {
         if (this.destroyRef.destroyed || this.fleetId() !== fleet || this.vehicleId() !== vehicle) return;
         this.tracking.set(snapshot);
-        this.loading.set(snapshot.phase === 'loading');
+        this.loading.set(snapshot.phase === 'loading' || snapshot.phase === 'rechecking');
         this.errorMessage.set(snapshot.phase === 'warning' ? 'Refresh failed. Showing last-known data when available.' :
+          snapshot.phase === 'unresolved' ? 'Fleet tracking access could not be verified. Positions are hidden.' :
           snapshot.phase === 'denied' || snapshot.phase === 'signed-out' ? 'Tracking access unavailable.' : null);
-        if (snapshot.phase === 'denied' || snapshot.phase === 'signed-out') {
+        if (snapshot.phase === 'denied' || snapshot.phase === 'signed-out' ||
+            snapshot.phase === 'rechecking' || snapshot.phase === 'unresolved') {
           this.clearTrackingView();
+          this.map?.setView([29.1311, -82.1941], 13, { animate: false });
           return;
         }
         const state = snapshot.locations.find(row => row.vehicleId === vehicle) ?? null;
@@ -125,22 +128,26 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
 
   private clearTrackingView(): void {
     this.scopeCancel.next();
-    this.historyCancel.next();
     for (const timeout of this.pendingTimeouts) clearTimeout(timeout);
     this.pendingTimeouts.clear();
+    this.clearTripView();
+    this.currentState.set(null);
+    this.liveVehicleLayer.clearLayers();
+    this.liveMarker = undefined;
+    this.map?.closePopup();
+  }
+
+  private clearTripView(): void {
+    this.historyCancel.next();
     this.tripsLoading.set(false);
     this.tripPage.set(0);
     this.tripTotalPages.set(0);
     this.stopTripPlayback(true);
-    this.currentState.set(null);
-    this.liveVehicleLayer.clearLayers();
-    this.liveMarker = undefined;
     this.tripLayer.clearLayers();
     this.trips.set([]);
     this.selectedTrip.set(null);
     this.playbackPoints = [];
     this.historyPoints.set([]);
-    this.map?.closePopup();
   }
 
   readonly fleetId = input.required<string>();
@@ -253,7 +260,7 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
     this.tripPage.set(0);
     this.reloadTrips();
 
-    if (this.map?.hasLayer(this.liveVehicleLayer)) {
+    if (this.mapMode() === 'HISTORY' && this.map?.hasLayer(this.liveVehicleLayer)) {
       this.map.removeLayer(this.liveVehicleLayer);
     }
 
@@ -385,8 +392,14 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
     return trackingPopup(state);
   }
 
-  private handleScopeFailure(error: { status?: number }): void {
-    if ([401, 403, 404].includes(error.status ?? 0)) this.trackingService.deny(this.fleetId());
+  private handleHistoryFailure(error: { status?: number }): void {
+    if (![401, 403, 404].includes(error.status ?? 0)) return;
+    this.clearTripView();
+    this.mapMode.set('LIVE');
+    this.trackingService.recheckAccess(this.fleetId());
+    if (this.map && !this.map.hasLayer(this.liveVehicleLayer)) {
+      this.liveVehicleLayer.addTo(this.map);
+    }
   }
 
   private loadTrips(start: Date, end: Date): void {
@@ -417,7 +430,7 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
         },
         error: error => {
           if (!current()) return;
-          this.handleScopeFailure(error);
+          this.handleHistoryFailure(error);
           this.trips.set([]);
           this.tripsLoading.set(false);
         }
@@ -523,7 +536,7 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
         },
         error: error => {
           if (!current()) return;
-          this.handleScopeFailure(error);
+          this.handleHistoryFailure(error);
         }
       });
   }

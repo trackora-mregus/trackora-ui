@@ -178,7 +178,7 @@ describe('REST fleet tracking (mocked, no endpoint access)', () => {
       expect(TestBed.inject(AuthService).logout).not.toHaveBeenCalled();
     },
   );
-  it('cancels pending work and rejects delayed success after a same-scope history denial', () => {
+  it('cancels pending work and rejects delayed success after a delegated fleet inventory denial', () => {
     let pending!: Subscriber<FleetTelematicsLocation[]>;
     const cancel = vi.fn();
     getFleetLocations.mockImplementation(
@@ -207,6 +207,46 @@ describe('REST fleet tracking (mocked, no endpoint access)', () => {
     expect(getFleetLocations).toHaveBeenLastCalledWith('new-fleet');
     second.unsubscribe();
   });
+  it('cancels older polls and rechecks and accepts only the latest authoritative response', () => {
+    const subscription = start();
+    success(0);
+    vi.advanceTimersByTime(30000);
+    service.recheckAccess('synthetic-fleet');
+    expect(requests[1].observed).toBe(false);
+    expect(states.at(-1)).toMatchObject({ phase: 'rechecking', locations: [], lastSuccessAt: null });
+    vi.advanceTimersByTime(0);
+    service.recheckAccess('synthetic-fleet');
+    expect(requests[2].observed).toBe(false);
+    vi.advanceTimersByTime(0);
+    requests[1].next([row]);
+    requests[2].next([row]);
+    expect(states.at(-1)?.phase).toBe('rechecking');
+    success(3, []);
+    expect(states.at(-1)).toMatchObject({ phase: 'ready', locations: [] });
+    vi.advanceTimersByTime(30000);
+    expect(requests).toHaveLength(5);
+    subscription.unsubscribe();
+  });
+
+  it.each(['timeout', 'empty', 'malformed'])('keeps tracking hidden after an indeterminate %s', (kind) => {
+    const subscription = start();
+    success(0);
+    service.recheckAccess('synthetic-fleet');
+    vi.advanceTimersByTime(0);
+    if (kind === 'empty') requests[1].complete();
+    else if (kind === 'malformed') requests[1].next(null as unknown as FleetTelematicsLocation[]);
+    else vi.advanceTimersByTime(20000);
+    expect(states.at(-1)).toMatchObject({ phase: 'unresolved', locations: [], lastSuccessAt: null });
+    expect(subscription.closed).toBe(false);
+    vi.advanceTimersByTime(kind === 'timeout' ? 10000 : 30000);
+    requests[2].error(new HttpErrorResponse({ status: 503 }));
+    expect(states.at(-1)).toMatchObject({ phase: 'unresolved', locations: [] });
+    vi.advanceTimersByTime(30000);
+    success(3);
+    expect(states.at(-1)).toMatchObject({ phase: 'ready', locations: [row] });
+    subscription.unsubscribe();
+  });
+
   it('clears on logout and cancels the active request and all future ticks', () => {
     const subscription = start();
     success(0);

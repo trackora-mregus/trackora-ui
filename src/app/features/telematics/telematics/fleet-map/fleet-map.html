@@ -7,6 +7,8 @@
       Refresh failed. Last successful snapshot: {{ tracking().lastSuccessAt ? (tracking().lastSuccessAt | date:'short') : 'Unavailable' }}.
     }
     @if (tracking().phase === 'denied' || tracking().phase === 'signed-out') { Tracking access unavailable. }
+    @if (tracking().phase === 'rechecking') { Checking fleet tracking access. }
+    @if (tracking().phase === 'unresolved') { Fleet tracking access could not be verified. Positions are hidden. }
     @if (tracking().phase === 'ready' && !locations().length) { No positions available. Reporting history is unknown. }
   </p>
 

@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ReplaySubject, Subject, of } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,6 +32,7 @@ describe('VehicleMapComponent authoritative REST updates', () => {
   let component: VehicleMapComponent;
   let fixture: ComponentFixture<VehicleMapComponent>;
   let snapshots: ReplaySubject<FleetTrackingSnapshot>;
+  let recheckAccess: ReturnType<typeof vi.fn>;
   let watch: ReturnType<typeof vi.fn>;
   let history: Subject<[]>;
   let render: ReturnType<typeof vi.spyOn>;
@@ -46,6 +48,7 @@ describe('VehicleMapComponent authoritative REST updates', () => {
     history = new Subject();
     emit();
     watch = vi.fn(() => snapshots);
+    recheckAccess = vi.fn(() => emit([], 'rechecking'));
     activate = vi.spyOn(Client.prototype, 'activate').mockImplementation(() => undefined);
     vi.stubGlobal(
       'WebSocket',
@@ -56,7 +59,7 @@ describe('VehicleMapComponent authoritative REST updates', () => {
     await TestBed.configureTestingModule({
       imports: [VehicleMapComponent],
       providers: [
-        { provide: FleetTrackingService, useValue: { watch, deny: vi.fn() } },
+        { provide: FleetTrackingService, useValue: { watch, recheckAccess } },
         {
           provide: TelematicsService,
           useValue: {
@@ -210,6 +213,32 @@ describe('VehicleMapComponent authoritative REST updates', () => {
     emit([{ ...restState, speedMph: null }]);
     expect(component.errorMessage()).toBeNull();
     expect(component.currentState()?.speedMph).toBeNull();
+  });
+  it('closes denied history and only restores the live marker from a new fleet snapshot', () => {
+    const trip = {
+      startTime: restState.recordedAt, endTime: restState.recordedAt, pointCount: 1,
+      maxSpeedMph: 0, avgSpeedMph: 0, durationMinutes: 0, distanceMiles: 0,
+    };
+    component.mapMode.set('HISTORY');
+    component.trips.set([trip]);
+    component.showTrip(trip);
+    expect(component.selectedTrip()).toBe(trip);
+    render.mockClear();
+    history.error(new HttpErrorResponse({ status: 404 }));
+    expect(recheckAccess).toHaveBeenCalledOnce();
+    expect(recheckAccess).toHaveBeenCalledWith('fleet-1');
+    expect(component.mapMode()).toBe('LIVE');
+    expect(component.trips()).toEqual([]);
+    expect(component.selectedTrip()).toBeNull();
+    expect(component.currentState()).toBeNull();
+    expect(render).not.toHaveBeenCalled();
+    emit([], 'unresolved');
+    expect(component.errorMessage()).toContain('could not be verified');
+    expect(component.currentState()).toBeNull();
+    emit([restState]);
+    expect(component.currentState()).toEqual(restState);
+    expect(render).toHaveBeenLastCalledWith(restState, true);
+    expect(component.selectedTrip()).toBeNull();
   });
   it('requests state for a reopened component and unsubscribes on destroy', () => {
     fixture.destroy();
