@@ -1,3 +1,6 @@
+import { AuthService } from '../../../core/auth/auth.service';
+import { FleetTrackingService } from '../../../core/services/fleet-tracking.service';
+import { of } from 'rxjs';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
@@ -71,6 +74,7 @@ describe('pilot vehicle detail', () => {
       imports: [VehicleDetailsComponent],
       providers: [
         provideRouter([]),
+        { provide: FleetTrackingService, useValue: { watch: vi.fn(() => of({ phase: 'ready', locations: [], checkedAt: 0, lastSuccessAt: 0 })), deny: vi.fn() } },
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: MAT_TABS_CONFIG, useValue: { animationDuration: '0ms' } },
@@ -289,6 +293,7 @@ describe('pilot vehicle detail', () => {
     const mapLifecycle = vi
       .spyOn(VehicleMapComponent.prototype, 'ngAfterViewInit')
       .mockImplementation(() => {});
+    vi.spyOn(TestBed.inject(AuthService), 'isAuthenticated').mockReturnValue(true);
     start(false);
     controller
       .expectOne({ method: 'GET', url: `${api}/vehicles/${vehicle.id}/fuel-logs` })
@@ -299,9 +304,8 @@ describe('pilot vehicle detail', () => {
     controller
       .expectOne({ method: 'GET', url: `${api}/vehicles/${vehicle.id}/ai/insights/latest` })
       .flush(null);
-    controller
-      .expectOne({ method: 'GET', url: `${api}/vehicles/${vehicle.id}/telematics/current` })
-      .flush(null);
+    expect(TestBed.inject(FleetTrackingService).watch).toHaveBeenCalledWith(vehicle.fleetId);
+    controller.expectNone(`${api}/vehicles/${vehicle.id}/telematics/current`);
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.status-buttons')).not.toBeNull();
     expect(fixture.nativeElement.textContent).toContain('Edit Vehicle');

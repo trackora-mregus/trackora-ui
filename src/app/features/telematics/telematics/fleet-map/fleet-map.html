@@ -1,6 +1,16 @@
 <section class="fleet-map-page">
 
   <h2>Fleet Map</h2>
+  <p class="tracking-summary" role="status" aria-live="polite">
+    Latest positions · refreshed every 30 seconds. Ignition: Unknown.
+    @if (tracking().phase === 'warning') {
+      Refresh failed. Last successful snapshot: {{ tracking().lastSuccessAt ? (tracking().lastSuccessAt | date:'short') : 'Unavailable' }}.
+    }
+    @if (tracking().phase === 'denied' || tracking().phase === 'signed-out') { Tracking access unavailable. }
+    @if (tracking().phase === 'rechecking') { Checking fleet tracking access. }
+    @if (tracking().phase === 'unresolved') { Fleet tracking access could not be verified. Positions are hidden. }
+    @if (tracking().phase === 'ready' && !locations().length) { No positions available. Reporting history is unknown. }
+  </p>
 
   <div class="map-legend">
     <div class="legend-summary">
@@ -10,22 +20,18 @@
 
     <div class="legend-item">
       <span class="legend-color moving"></span>
-      <span>Moving</span>
+      <span>Fresh report</span>
     </div>
 
     <div class="legend-item">
       <span class="legend-color low-fuel"></span>
-      <span>Low Fuel</span>
+      <span>Stale report</span>
     </div>
 
-    <div class="legend-item">
-      <span class="legend-color check-engine"></span>
-      <span>Check Engine</span>
-    </div>
 
     <div class="legend-item">
       <span class="legend-color offline"></span>
-      <span>Stopped / Offline</span>
+      <span>Reporting age / Unavailable</span>
     </div>
   </div>
 
@@ -120,7 +126,7 @@
     @if (alerts().length > 0) {
       <aside class="alerts-panel">
         <div class="alerts-panel-header">
-          <h3>Live Alerts</h3>
+          <h3>Alerts</h3>
 
           <button type="button" class="panel-close" (click)="clearLiveAlerts()">
             ×
@@ -144,10 +150,7 @@
       </aside>
     }
 
-    <div class="trip-debug">
-      Trips: {{ trips().length }}
-      Page: {{ tripPage() + 1 }} / {{ tripTotalPages() }}
-    </div>
+
 
     <button mat-raised-button type="button" (click)="playTrip()">
       Play Trip

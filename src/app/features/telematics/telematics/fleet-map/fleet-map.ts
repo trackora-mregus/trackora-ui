@@ -1,5 +1,7 @@
+import { FleetTrackingService, emptyTracking } from '../../../../core/services/fleet-tracking.service';
+import { reportingLabel, reportedAtText, ignitionLabel, trackingPopup, textPopup, validPosition } from '../../../../shared/models/tracking-presentation';
 import {ActivatedRoute} from '@angular/router';
-import { Subject, timer, takeUntil } from 'rxjs';
+import { Subject, Subscription, of, takeUntil } from 'rxjs';
 
 import {
   AfterViewInit,
@@ -14,14 +16,12 @@ import * as L from 'leaflet';
 import { TelematicsService } from '../../../../core/services/telematics.service';
 import {
   FleetTelematicsLocation,
-  LiveVehicleLocationEvent, TelematicsHistoryPoint,
+  TelematicsHistoryPoint,
   VehicleTrip
 } from '../../../../shared/models/fleet-map.models';
-import {FleetLiveLocationService} from '../../../../core/services/fleet-live-location.service';
 import {MatButton} from '@angular/material/button';
 import {DatePipe, DecimalPipe, NgIf} from '@angular/common';
 import {LiveAlertEvent} from '../../../../shared/models/telematics.models';
-import {FleetAlertLiveService} from '../../../../core/services/fleet-alert-live.service';
 
 delete (L.Icon.Default.prototype as any)._getIconUrl;
 
@@ -45,15 +45,23 @@ L.Icon.Default.mergeOptions({
   ],
   styleUrl: './fleet-map.css'
 })
-export class FleetMapComponent implements AfterViewInit {
+export class FleetMapComponent implements AfterViewInit, OnDestroy {
 
   private readonly telematicsService = inject(TelematicsService);
   private readonly route = inject(ActivatedRoute);
   private readonly destroy$ = new Subject<void>();
   private markersLayer = L.layerGroup();
-  private readonly liveLocationService = inject(FleetLiveLocationService);
+  private readonly trackingService = inject(FleetTrackingService);
+  private trackingSubscription?: Subscription;
+  private readonly scopeCancel = new Subject<void>();
+  private readonly historyCancel = new Subject<void>();
+  readonly tracking = signal(emptyTracking());
+  readonly reportingLabel = reportingLabel;
+  readonly reportedAtText = reportedAtText;
+  readonly ignitionLabel = ignitionLabel;
+  private fitted = false;
   private routeLayer = L.layerGroup();
-  private readonly alertLiveService = inject(FleetAlertLiveService)
+
 
   private playbackMarker?: L.Marker;
   private playbackTimer?: ReturnType<typeof setInterval>;
@@ -83,63 +91,81 @@ export class FleetMapComponent implements AfterViewInit {
   ngAfterViewInit(): void {
     this.initializeMap();
 
-    const fleetId = this.route.snapshot.paramMap.get('fleetId');
-
-    if (fleetId) {
-      this.fleetId = fleetId;
-
-      timer(0, 30000)
-        .pipe(takeUntil(this.destroy$))
-        .subscribe(() => this.loadFleet(this.fleetId));
-
-      this.alertLiveService.connect(this.fleetId);
-
-      this.alertLiveService
-        .stream()
-        .pipe(takeUntil(this.destroy$))
-        .subscribe(alert => {
-
-          console.log('Live alert received:', alert);
-
-          this.alerts.update(current => [
-            alert,
-            ...current
-          ].slice(0, 50));
-        });
-    }
-
-    this.liveLocationService
-      .connectToFleet(this.fleetId)
+    (this.route.paramMap ?? of(this.route.snapshot.paramMap))
       .pipe(takeUntil(this.destroy$))
-      .subscribe(event => this.updateLiveVehicle(event));
+      .subscribe(params => this.loadFleet(params.get('fleetId') ?? ''));
   }
 
   ngOnDestroy(): void {
+    this.trackingSubscription?.unsubscribe();
+    this.clearTrackingView();
     this.destroy$.next();
     this.destroy$.complete();
+    this.scopeCancel.complete();
+    this.historyCancel.complete();
+    this.map?.remove();
+  }
+
+  private clearTrackingView(): void {
+    this.scopeCancel.next();
+    this.historyCancel.next();
+    this.locations.set([]);
+    this.selectedVehicle.set(null);
+    this.closeTripsPanel();
+    this.playbackPoints = [];
+    this.markersLayer.clearLayers();
+    this.routeLayer.clearLayers();
+    this.alerts.set([]);
+    this.map?.closePopup();
   }
 
   loadFleet(fleetId: string): void {
+    this.trackingSubscription?.unsubscribe();
+    this.clearTrackingView();
     this.fleetId = fleetId;
-
-    this.telematicsService
-      .getFleetLocations(fleetId)
-      .subscribe(locations => {
-
-        this.locations.set(locations);
-
-        this.renderMarkers(locations);
+    this.fitted = false;
+    this.tracking.set(emptyTracking());
+    if (!fleetId) return;
+    this.trackingSubscription = this.trackingService.watch(fleetId)
+      .subscribe(state => {
+        this.tracking.set(state);
+        if (state.phase === 'denied' || state.phase === 'signed-out' ||
+            state.phase === 'rechecking' || state.phase === 'unresolved') {
+          this.clearTrackingView();
+          this.fitted = false;
+          this.map?.setView([28.5383, -81.3792], 8, { animate: false });
+          return;
+        }
+        this.locations.set(state.locations);
+        if (state.phase === 'warning') return;
+        const selectedId = this.selectedVehicleId();
+        const selected = state.locations.find(row => row.vehicleId === selectedId);
+        if (selectedId && (!selected || !validPosition(selected))) {
+          this.historyCancel.next();
+          this.selectedVehicle.set(null);
+          this.closeTripsPanel();
+          this.playbackPoints = [];
+        } else if (selected) this.selectedVehicle.set(selected);
+        this.renderMarkers(state.locations);
       });
   }
 
   clearHistoryPoints(): void {
+    this.historyCancel.next();
+    this.stopTripPlayback();
+    this.playbackPoints = [];
     this.routeLayer.clearLayers();
   }
 
   closeTripsPanel(): void {
+    this.historyCancel.next();
+    this.selectedVehicle.set(null);
     this.trips.set([]);
     this.selectedTrip.set(null);
+    this.tripPage.set(0);
+    this.tripTotalPages.set(0);
     this.selectedVehicleId.set(null);
+    this.playbackPoints = [];
     this.stopTripPlayback();
     this.routeLayer.clearLayers();
   }
@@ -160,6 +186,9 @@ export class FleetMapComponent implements AfterViewInit {
   }
 
   showTrip(trip: VehicleTrip): void {
+    if (!this.canRequestHistory()) return;
+    this.historyCancel.next();
+    this.stopTripPlayback();
     this.selectedTrip.set(trip);
     const vehicleId = this.selectedVehicleId();
     const vehicle = this.selectedVehicle();
@@ -174,16 +203,17 @@ export class FleetMapComponent implements AfterViewInit {
         trip.startTime,
         trip.endTime
       )
-      .subscribe(points => {
+      .pipe(takeUntil(this.scopeCancel), takeUntil(this.historyCancel), takeUntil(this.destroy$))
+      .subscribe({ next: points => {
 
         this.routeLayer.clearLayers();
 
-        this.playbackPoints = points;
+        this.playbackPoints = points.filter(validPosition);
         this.playbackIndex = 0;
 
         points.forEach(point => {
 
-          if (!point.latitude || !point.longitude) {
+          if (!validPosition(point)) {
             return;
           }
 
@@ -197,17 +227,17 @@ export class FleetMapComponent implements AfterViewInit {
               weight: 1
             }
           )
-            .bindPopup(`
-              <strong>${vehicle?.label}</strong><br/>
-              Plate: ${vehicle?.licensePlate ?? 'N/A'}<br/>
-              Speed: ${point.speedMph ?? 0} mph<br/>
-              Time: ${new Date(point.recordedAt).toLocaleString()}<br/>
-              Lat: ${point.latitude}<br/>
+            .bindPopup(textPopup(`
+              ${vehicle?.label}
+              Plate: ${vehicle?.licensePlate ?? 'N/A'}
+              Speed: ${point.speedMph ?? 0} mph
+              Time: ${new Date(point.recordedAt).toLocaleString()}
+              Lat: ${point.latitude}
               Lon: ${point.longitude}
-           `)
+           `))
             .addTo(this.routeLayer);
         });
-      });
+      }, error: (error: { status?: number }) => this.handleHistoryFailure(error) });
   }
 
   playTrip(): void {
@@ -279,11 +309,11 @@ export class FleetMapComponent implements AfterViewInit {
         this.playbackMarker.setIcon(icon);
       }
 
-      this.playbackMarker.setPopupContent(`
-      <strong>Playback</strong><br/>
-      Speed: ${point.speedMph ?? 0} mph<br/>
+      this.playbackMarker.setPopupContent(textPopup(`
+      Playback
+      Speed: ${point.speedMph ?? 0} mph
       Time: ${new Date(point.recordedAt).toLocaleString()}
-    `);
+    `));
 
       // Keep map centered on replay marker
       this.map.panTo(latLng, {
@@ -348,8 +378,7 @@ export class FleetMapComponent implements AfterViewInit {
         latitude: number;
         longitude: number;
       } =>
-        location.latitude != null &&
-        location.longitude != null
+        validPosition(location)
     );
 
     positionedLocations.forEach(location => {
@@ -358,25 +387,20 @@ export class FleetMapComponent implements AfterViewInit {
         { icon: this.createVehicleIcon(location) }
       )
         .on('click', () => {
+          this.closeTripsPanel();
+          this.playbackPoints = [];
           this.selectedVehicle.set(location);
           this.selectedVehicleId.set(location.vehicleId);
           this.tripPage.set(0);
           this.loadTrips(location.vehicleId);
         })
-        .bindPopup(`
-        <strong>${location.label}</strong><br/>
-        Status: ${location.status}<br/>
-        Plate: ${location.licensePlate ?? 'N/A'}<br/>
-        Speed: ${location.speedMph ?? 0} mph<br/>
-        Fuel: ${location.fuelLevelPercent ?? 0}%<br/>
-        Last Seen: ${new Date(location.recordedAt).toLocaleString()}
-      `)
+        .bindPopup(trackingPopup(location))
         .addTo(this.markersLayer);
     });
 
     if (
       positionedLocations.length > 0 &&
-      !this.tripPlaybackActive()
+      !this.tripPlaybackActive() && !this.fitted
     ) {
       const bounds = L.latLngBounds(
         positionedLocations.map(location => [
@@ -388,37 +412,18 @@ export class FleetMapComponent implements AfterViewInit {
       this.map.fitBounds(bounds, {
         padding: [40, 40]
       });
+      this.fitted = true;
     }
   }
 
   private getMarkerColor(location: FleetTelematicsLocation): string {
-
-    if (location.checkEngine) {
-      return '#dc2626';
-    }
-
-    if ((location.fuelLevelPercent ?? 100) < 15) {
-      return '#f59e0b';
-    }
-
-    if ((location.speedMph ?? 0) > 0) {
-      return '#2563eb';
-    }
-
-    if (location.status === 'OFFLINE') {
-      return '#64748b';
-    }
-
-    if (location.status === 'STALE') {
-      return '#f59e0b';
-    }
-
-    return '#64748b';
+    const label = reportingLabel(location, this.tracking().checkedAt);
+    return label === 'Fresh report' ? '#2563eb' : label === 'Stale report' ? '#f59e0b' : '#64748b';
   }
 
   private createVehicleIcon(location: FleetTelematicsLocation): L.DivIcon {
     const color = this.getMarkerColor(location);
-    const heading = location.headingDegrees ?? 0;
+    const heading = Number.isFinite(location.headingDegrees) ? location.headingDegrees! : 0;
 
     return L.divIcon({
       className: 'vehicle-marker',
@@ -435,57 +440,19 @@ export class FleetMapComponent implements AfterViewInit {
     });
   }
 
-  private updateLiveVehicle(event: LiveVehicleLocationEvent): void {
-    const current = this.locations();
+  private canRequestHistory(): boolean {
+    return this.tracking().phase === 'ready' || this.tracking().phase === 'warning';
+  }
 
-    const onlineStatus: FleetTelematicsLocation['status'] = 'ONLINE';
-
-    const updated: FleetTelematicsLocation[] = current.some(location => location.vehicleId === event.vehicleId)
-      ? current.map(location =>
-        location.vehicleId === event.vehicleId
-          ? {
-            ...location,
-            status: onlineStatus,
-            label: event.vehicleName ?? location.label,
-            licensePlate: event.licensePlate ?? location.licensePlate,
-            latitude: event.latitude ?? location.latitude,
-            longitude: event.longitude ?? location.longitude,
-            speedMph: event.speedMph ?? location.speedMph,
-            engineTempF: event.engineTempF ?? location.engineTempF,
-            batteryVoltage: event.batteryVoltage ?? location.batteryVoltage,
-            odometerMiles: event.odometerMiles ?? location.odometerMiles,
-            headingDegrees: event.headingDegrees ?? location.headingDegrees,
-            fuelLevelPercent: event.fuelLevelPercent ?? location.fuelLevelPercent,
-            checkEngine: event.checkEngine ?? location.checkEngine,
-            recordedAt: event.recordedAt
-          }
-          : location
-      )
-      : [
-        ...current,
-        {
-          vehicleId: event.vehicleId,
-          status: onlineStatus,
-          label: event.vehicleName ?? 'Vehicle',
-          licensePlate: event.licensePlate ?? '',
-          latitude: event.latitude ?? null,
-          longitude: event.longitude ?? null,
-          speedMph: event.speedMph ?? null,
-          engineTempF: event.engineTempF ?? null,
-          batteryVoltage: event.batteryVoltage ?? null,
-          odometerMiles: event.odometerMiles ?? null,
-          headingDegrees: event.headingDegrees ?? null,
-          fuelLevelPercent: event.fuelLevelPercent ?? null,
-          checkEngine: event.checkEngine ?? false,
-          recordedAt: event.recordedAt
-        }
-      ];
-
-    this.locations.set(updated);
-    this.renderMarkers(updated);
+  private handleHistoryFailure(error: { status?: number }): void {
+    if (![401, 403, 404].includes(error.status ?? 0)) return;
+    this.closeTripsPanel();
+    this.trackingService.recheckAccess(this.fleetId);
   }
 
   private loadTrips(vehicleId: string): void {
+    if (!this.canRequestHistory()) return;
+    this.historyCancel.next();
 
     const start =
       this.toIsoFromDatetimeLocal(this.historyStart());
@@ -502,16 +469,17 @@ export class FleetMapComponent implements AfterViewInit {
         this.tripPage(),
         10
       )
+      .pipe(takeUntil(this.scopeCancel), takeUntil(this.historyCancel), takeUntil(this.destroy$))
       .subscribe({
         next: response => {
-          console.log('Trips response:', response);
+
 
           this.trips.set(response.content ?? []);
           this.tripPage.set(response.page ?? 0);
           this.tripTotalPages.set(response.totalPages ?? 0);
         },
         error: err => {
-          console.error('Unable to load trips', err);
+          this.handleHistoryFailure(err);
         }
       });
   }
@@ -559,14 +527,17 @@ export class FleetMapComponent implements AfterViewInit {
   }
 
   private showVehicleHistory(vehicle: FleetTelematicsLocation): void {
+    if (!this.canRequestHistory()) return;
+    this.historyCancel.next();
     const start = this.toIsoFromDatetimeLocal(this.historyStart());
     const end = this.toIsoFromDatetimeLocal(this.historyEnd());
 
-    this.telematicsService.getVehicleHistory(vehicle.vehicleId, start, end).subscribe(points => {
+    this.telematicsService.getVehicleHistory(vehicle.vehicleId, start, end)
+      .pipe(takeUntil(this.scopeCancel), takeUntil(this.historyCancel), takeUntil(this.destroy$)).subscribe({ next: points => {
       this.routeLayer.clearLayers();
 
       const validPoints = points.filter(
-        point => point.latitude !== null && point.longitude !== null
+        point => validPosition(point)
       );
 
       validPoints.forEach(point => {
@@ -577,12 +548,12 @@ export class FleetMapComponent implements AfterViewInit {
           fillOpacity: 0.9,
           weight: 1
         })
-          .bindPopup(`
-            <strong>${vehicle.label}</strong><br/>
-            Plate: ${vehicle.licensePlate ?? 'N/A'}<br/>
-            Speed: ${point.speedMph ?? 0} mph<br/>
+          .bindPopup(textPopup(`
+            ${vehicle.label}
+            Plate: ${vehicle.licensePlate ?? 'N/A'}
+            Speed: ${point.speedMph ?? 0} mph
             Time: ${new Date(point.recordedAt).toLocaleString()}
-        `)
+        `))
           .addTo(this.routeLayer);
       });
 
@@ -595,7 +566,7 @@ export class FleetMapComponent implements AfterViewInit {
           padding: [40, 40]
         });
       }
-    });
+    }, error: (error: { status?: number }) => this.handleHistoryFailure(error) });
   }
 
   private toDatetimeLocal(date: Date): string {

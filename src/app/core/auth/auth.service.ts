@@ -1,7 +1,7 @@
 import { LOCAL_FAILURE_FEEDBACK } from '../http/http-failure';
 import { Injectable, signal } from '@angular/core';
 import { HttpClient, HttpContext } from '@angular/common/http';
-import { Observable, tap } from 'rxjs';
+import { Observable, Subject, tap } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import {
   AuthResponse,
@@ -14,6 +14,9 @@ import {
   providedIn: 'root',
 })
 export class AuthService {
+  private readonly sessionEnded = new Subject<void>();
+  readonly sessionEnded$ = this.sessionEnded.asObservable();
+
   private readonly tokenKey = 'fleetwise_token';
 
   currentUser = signal<MeResponse | null>(null);
@@ -56,6 +59,7 @@ export class AuthService {
   logout(): void {
     localStorage.removeItem(this.tokenKey);
     this.currentUser.set(null);
+    this.sessionEnded.next();
   }
 
   getToken(): string | null {

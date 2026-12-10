@@ -1,5 +1,6 @@
+import { LOCAL_FAILURE_FEEDBACK } from '../http/http-failure';
 import { Injectable } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { HttpContext, HttpClient } from '@angular/common/http';
 
 import { environment } from '../../../environments/environment';
 import {TelematicsDevice, TelematicsEvent} from '../../shared/models/telematics.models';
@@ -34,7 +35,8 @@ export class TelematicsService {
 
   getFleetLocations(fleetId: string) {
     return this.http.get<FleetTelematicsLocation[]>(
-      `${environment.apiBaseUrl}/fleets/${fleetId}/telematics/latest`
+      `${environment.apiBaseUrl}/fleets/${fleetId}/telematics/latest`,
+      { context: new HttpContext().set(LOCAL_FAILURE_FEEDBACK, true) }
     );
   }
 

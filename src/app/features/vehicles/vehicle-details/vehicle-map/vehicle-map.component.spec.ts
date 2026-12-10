@@ -1,13 +1,14 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Subject, of } from 'rxjs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-import { FleetLiveLocationService } from '../../../../core/services/fleet-live-location.service';
-import { TelematicsService } from '../../../../core/services/telematics.service';
+import { ReplaySubject, Subject, of } from 'rxjs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@stomp/stompjs';
 import {
-  FleetTelematicsLocation,
-  LiveVehicleLocationEvent,
-} from '../../../../shared/models/fleet-map.models';
+  FleetTrackingService,
+  FleetTrackingSnapshot,
+} from '../../../../core/services/fleet-tracking.service';
+import { TelematicsService } from '../../../../core/services/telematics.service';
+import { FleetTelematicsLocation } from '../../../../shared/models/fleet-map.models';
 import { VehicleMapComponent } from './vehicle-map.component';
 
 const restState: FleetTelematicsLocation = {
@@ -27,271 +28,224 @@ const restState: FleetTelematicsLocation = {
   recordedAt: '2026-09-25T12:00:00Z',
 };
 
-describe('VehicleMapComponent live updates', () => {
+describe('VehicleMapComponent authoritative REST updates', () => {
   let component: VehicleMapComponent;
   let fixture: ComponentFixture<VehicleMapComponent>;
-  let events: Subject<LiveVehicleLocationEvent>;
-  let telematics: {
-    getCurrentVehicleState: ReturnType<typeof vi.fn>;
-    getVehicleTrips: ReturnType<typeof vi.fn>;
-    getVehicleHistory: ReturnType<typeof vi.fn>;
-  };
-
+  let snapshots: ReplaySubject<FleetTrackingSnapshot>;
+  let recheckAccess: ReturnType<typeof vi.fn>;
+  let watch: ReturnType<typeof vi.fn>;
+  let history: Subject<[]>;
+  let render: ReturnType<typeof vi.spyOn>;
+  let activate: ReturnType<typeof vi.spyOn>;
+  function emit(
+    locations: FleetTelematicsLocation[] = [restState],
+    phase: FleetTrackingSnapshot['phase'] = 'ready',
+  ) {
+    snapshots.next({ phase, locations, lastSuccessAt: 1, checkedAt: Date.now() });
+  }
   beforeEach(async () => {
-    events = new Subject<LiveVehicleLocationEvent>();
-    telematics = {
-      getCurrentVehicleState: vi.fn(() => of(restState)),
-      getVehicleTrips: vi.fn(() =>
-        of({
-          content: [],
-          page: 0,
-          size: 10,
-          totalElements: 0,
-          totalPages: 0,
-        }),
-      ),
-      getVehicleHistory: vi.fn(() => of([])),
-    };
-
+    snapshots = new ReplaySubject(1);
+    history = new Subject();
+    emit();
+    watch = vi.fn(() => snapshots);
+    recheckAccess = vi.fn(() => emit([], 'rechecking'));
+    activate = vi.spyOn(Client.prototype, 'activate').mockImplementation(() => undefined);
+    vi.stubGlobal(
+      'WebSocket',
+      vi.fn(() => {
+        throw new Error('Unexpected socket');
+      }),
+    );
     await TestBed.configureTestingModule({
       imports: [VehicleMapComponent],
       providers: [
-        { provide: TelematicsService, useValue: telematics },
+        { provide: FleetTrackingService, useValue: { watch, recheckAccess } },
         {
-          provide: FleetLiveLocationService,
-          useValue: { connectToFleet: vi.fn(() => events.asObservable()) },
+          provide: TelematicsService,
+          useValue: {
+            getVehicleTrips: () => of({ content: [], page: 0, totalPages: 0 }),
+            getVehicleHistory: () => history,
+          },
         },
       ],
     }).compileComponents();
-
-    fixture = TestBed.createComponent(VehicleMapComponent);
-    fixture.componentRef.setInput('fleetId', 'fleet-1');
-    fixture.componentRef.setInput('vehicleId', 'vehicle-1');
-    fixture.componentRef.setInput('vehicleName', 'Truck 1');
-    fixture.componentRef.setInput('licensePlate', 'ABC123');
+    fixture = createFixture();
     component = fixture.componentInstance;
   });
-
-  function initializeWithoutLeaflet(): void {
-    const internals = component as unknown as {
+  afterEach(() => {
+    fixture.destroy();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  function createFixture() {
+    const current = TestBed.createComponent(VehicleMapComponent);
+    current.componentRef.setInput('fleetId', 'fleet-1');
+    current.componentRef.setInput('vehicleId', 'vehicle-1');
+    const internal = current.componentInstance as unknown as {
       initializeMap(): void;
       observeMapSize(): void;
-      loadRange(range: 'TODAY' | '7_DAYS' | '30_DAYS'): void;
-      renderCurrentMarker(state: FleetTelematicsLocation): void;
+      renderCurrentMarker(state: FleetTelematicsLocation, center?: boolean): void;
     };
-    vi.spyOn(internals, 'initializeMap').mockImplementation(() => undefined);
-    vi.spyOn(internals, 'observeMapSize').mockImplementation(() => undefined);
-    vi.spyOn(internals, 'loadRange').mockImplementation(() => undefined);
-    vi.spyOn(internals, 'renderCurrentMarker').mockImplementation(() => undefined);
-    fixture.detectChanges();
+    vi.spyOn(internal, 'initializeMap').mockImplementation(() => undefined);
+    vi.spyOn(internal, 'observeMapSize').mockImplementation(() => undefined);
+    render = vi.spyOn(internal, 'renderCurrentMarker').mockImplementation(() => undefined);
+    current.detectChanges();
+    current.detectChanges();
+    return current;
   }
-
-  it('loads REST state and applies only matching partial events', () => {
-    initializeWithoutLeaflet();
-    const render = (
-      component as unknown as {
-        renderCurrentMarker: ReturnType<typeof vi.fn>;
-      }
-    ).renderCurrentMarker;
-    render.mockClear();
-    events.next({
-      vehicleId: 'vehicle-2',
-      fleetId: 'fleet-1',
-      speedMph: 99,
-      recordedAt: '2026-09-25T12:01:00Z',
-    });
-    expect(component.currentState()?.speedMph).toBe(40);
-
-    events.next({
-      vehicleId: 'vehicle-1',
-      fleetId: 'fleet-1',
-      latitude: 30,
-      longitude: -81,
-      headingDegrees: 0,
+  it('establishes authoritative snapshots, preserves zero values and replaces nulls without sockets', () => {
+    expect(component.currentState()).toEqual(restState);
+    expect(watch).toHaveBeenCalledWith('fleet-1');
+    emit([
+      {
+        ...restState,
+        latitude: 0,
+        longitude: 0,
+        speedMph: 0,
+        fuelLevelPercent: null,
+        checkEngine: false,
+      },
+    ]);
+    expect(component.currentState()).toMatchObject({
+      latitude: 0,
+      longitude: 0,
       speedMph: 0,
       fuelLevelPercent: null,
       checkEngine: false,
-      recordedAt: '2026-09-25T12:01:00Z',
     });
-    expect(component.currentState()).toMatchObject({
-      speedMph: 0,
-      fuelLevelPercent: 60,
-      checkEngine: false,
-      latitude: 30,
-      longitude: -81,
-      headingDegrees: 0,
-    });
-    expect(render).toHaveBeenCalledWith(
-      expect.objectContaining({
-        latitude: 30,
-        longitude: -81,
-        headingDegrees: 0,
-      }),
-    );
+    expect(activate).not.toHaveBeenCalled();
+    expect(WebSocket).not.toHaveBeenCalled();
   });
-
-  it('updates telemetry without coordinates and renders all required values', () => {
-    initializeWithoutLeaflet();
-    events.next({
-      vehicleId: 'vehicle-1',
-      fleetId: 'fleet-1',
-      speedMph: 51,
-      fuelLevelPercent: 44,
-      batteryVoltage: 13.1,
-      engineTempF: 201,
-      odometerMiles: 1005,
-      checkEngine: false,
-      recordedAt: '2026-09-25T12:01:00Z',
-    });
-    fixture.detectChanges();
-
-    const text = fixture.nativeElement.textContent;
-    expect(text).toContain('51 mph');
-    expect(text).toContain('44%');
-    expect(text).toContain('13.1 V');
-    expect(text).toContain('201 °F');
-    expect(text).toContain('1,005 mi');
-    expect(text).toContain('Check Engine');
-    expect(text).toContain('Off');
-  });
-
-  it('does not let older REST state overwrite a buffered newer event', () => {
-    const delayedRest = new Subject<FleetTelematicsLocation>();
-    telematics.getCurrentVehicleState.mockReturnValue(delayedRest.asObservable());
-    initializeWithoutLeaflet();
-    events.next({
-      vehicleId: 'vehicle-1',
-      fleetId: 'fleet-1',
-      latitude: 30,
-      longitude: -81,
-      speedMph: 65,
-      recordedAt: '2026-09-25T12:02:00Z',
-    });
-    delayedRest.next(restState);
-    expect(component.currentState()).toMatchObject({
-      latitude: 30,
-      longitude: -81,
-      speedMph: 65,
-      fuelLevelPercent: 60,
-    });
-  });
-
-  it('pans only in Live mode with auto-follow enabled', () => {
-    initializeWithoutLeaflet();
-    const panTo = vi.fn();
-    Object.assign(component as object, { map: { panTo, remove: vi.fn() } });
-    events.next({
-      vehicleId: 'vehicle-1',
-      fleetId: 'fleet-1',
-      latitude: 30,
-      longitude: -81,
-      recordedAt: '2026-09-25T12:01:00Z',
-    });
-    expect(panTo).toHaveBeenCalledTimes(1);
-
-    component.autoFollow.set(false);
-    events.next({
-      vehicleId: 'vehicle-1',
-      fleetId: 'fleet-1',
-      latitude: 31,
-      longitude: -80,
-      recordedAt: '2026-09-25T12:02:00Z',
-    });
-    expect(panTo).toHaveBeenCalledTimes(1);
-
-    component.autoFollow.set(true);
-    component.mapMode.set('HISTORY');
-    events.next({
-      vehicleId: 'vehicle-1',
-      fleetId: 'fleet-1',
-      latitude: 32,
-      longitude: -79,
-      recordedAt: '2026-09-25T12:03:00Z',
-    });
-    expect(panTo).toHaveBeenCalledTimes(1);
-    expect(component.currentState()?.latitude).toBe(32);
-  });
-
-  it('centers on retained coordinates when auto-follow is enabled', () => {
-    initializeWithoutLeaflet();
-    const panTo = vi.fn();
-    Object.assign(component as object, { map: { panTo, remove: vi.fn() } });
-    component.autoFollow.set(false);
-    component.toggleAutoFollow();
-    expect(component.autoFollow()).toBe(true);
-    expect(panTo).toHaveBeenCalledWith([29, -82], expect.objectContaining({ animate: true }));
-  });
-
-  it('retains live state during History and renders it when Live resumes', () => {
+  it('keeps history separate while REST snapshots advance and renders latest state on returning to Live', () => {
     vi.useFakeTimers();
-    initializeWithoutLeaflet();
-    const render = (
-      component as unknown as {
-        renderCurrentMarker: ReturnType<typeof vi.fn>;
-      }
-    ).renderCurrentMarker;
-    const setView = vi.fn();
-    Object.assign(component as object, {
-      map: {
-        hasLayer: vi.fn(() => false),
-        addLayer: vi.fn(),
-        invalidateSize: vi.fn(),
-        setView,
-        remove: vi.fn(),
-      },
-    });
     component.mapMode.set('HISTORY');
-    const selectedTrip = {
-      startTime: '2026-09-25T10:00:00Z',
-      endTime: '2026-09-25T11:00:00Z',
-      pointCount: 2,
-      maxSpeedMph: 50,
-      avgSpeedMph: 30,
-      durationMinutes: 60,
-      distanceMiles: 30,
+    const trip = {
+      startTime: restState.recordedAt,
+      endTime: restState.recordedAt,
+      pointCount: 1,
+      maxSpeedMph: 0,
+      avgSpeedMph: 0,
+      durationMinutes: 0,
+      distanceMiles: 0,
     };
-    component.selectedTrip.set(selectedTrip);
+    component.selectedTrip.set(trip);
     component.playbackRunning.set(true);
     render.mockClear();
-    events.next({
-      vehicleId: 'vehicle-1',
-      fleetId: 'fleet-1',
-      latitude: 33,
-      longitude: -78,
-      recordedAt: '2026-09-25T12:04:00Z',
-    });
+    emit([{ ...restState, latitude: 0, longitude: 0 }]);
     expect(render).not.toHaveBeenCalled();
-    expect(component.selectedTrip()).toBe(selectedTrip);
+    expect(component.selectedTrip()).toBe(trip);
     expect(component.playbackRunning()).toBe(true);
-
     component.showLiveMode();
+    expect(render).toHaveBeenCalledWith(expect.objectContaining({ latitude: 0, longitude: 0 }));
     vi.runAllTimers();
-    expect(render).toHaveBeenCalledWith(expect.objectContaining({ latitude: 33, longitude: -78 }));
-    expect(setView).toHaveBeenCalledWith([33, -78], 15);
-    vi.useRealTimers();
   });
-
-  it('requests authoritative state for every new component instance', () => {
-    initializeWithoutLeaflet();
-    expect(telematics.getCurrentVehicleState).toHaveBeenCalledWith('vehicle-1');
-    fixture.destroy();
-
-    const second = TestBed.createComponent(VehicleMapComponent);
-    second.componentRef.setInput('fleetId', 'fleet-1');
-    second.componentRef.setInput('vehicleId', 'vehicle-1');
-    const next = second.componentInstance;
-    const internals = next as unknown as {
-      initializeMap(): void;
-      observeMapSize(): void;
-      loadRange(range: 'TODAY' | '7_DAYS' | '30_DAYS'): void;
-      renderCurrentMarker(state: FleetTelematicsLocation): void;
+  it('honors auto-follow without recentering History', () => {
+    render.mockClear();
+    component.autoFollow.set(false);
+    emit([{ ...restState, latitude: 1 }]);
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ latitude: 1 }), false);
+    component.autoFollow.set(true);
+    emit([{ ...restState, latitude: 2 }]);
+    expect(render).toHaveBeenLastCalledWith(expect.objectContaining({ latitude: 2 }), true);
+    component.mapMode.set('HISTORY');
+    render.mockClear();
+    emit([{ ...restState, latitude: 3 }]);
+    expect(render).not.toHaveBeenCalled();
+  });
+  it('centers retained valid coordinates when follow is enabled', () => {
+    const panTo = vi.fn();
+    Object.assign(component as object, { map: { panTo, closePopup: vi.fn(), remove: vi.fn() } });
+    component.autoFollow.set(false);
+    component.toggleAutoFollow();
+    expect(panTo).toHaveBeenCalledWith(
+      [restState.latitude, restState.longitude],
+      expect.objectContaining({ animate: true }),
+    );
+  });
+  it('cancels old history on input changes and rejects delayed old-scope success', () => {
+    const trip = {
+      startTime: restState.recordedAt,
+      endTime: restState.recordedAt,
+      pointCount: 1,
+      maxSpeedMph: 0,
+      avgSpeedMph: 0,
+      durationMinutes: 0,
+      distanceMiles: 0,
     };
-    vi.spyOn(internals, 'initializeMap').mockImplementation(() => undefined);
-    vi.spyOn(internals, 'observeMapSize').mockImplementation(() => undefined);
-    vi.spyOn(internals, 'loadRange').mockImplementation(() => undefined);
-    vi.spyOn(internals, 'renderCurrentMarker').mockImplementation(() => undefined);
-    second.detectChanges();
-    expect(telematics.getCurrentVehicleState).toHaveBeenCalledTimes(2);
-    second.destroy();
+    component.showTrip(trip);
+    expect(history.observed).toBe(true);
+    const previous = snapshots;
+    snapshots = new ReplaySubject(1);
+    const beforeSwitch = component.currentState();
+    fixture.componentRef.setInput('fleetId', 'fleet-2');
+    fixture.componentRef.setInput('vehicleId', 'vehicle-2');
+    // Even before Angular runs effect cleanup, the captured scope must be rejected.
+    previous.next({ phase: 'ready', locations: [{ ...restState, latitude: 88 }], lastSuccessAt: 1, checkedAt: 1 });
+    expect(component.currentState()).toBe(beforeSwitch);
+    fixture.detectChanges();
+    expect(previous.observed).toBe(false);
+    expect(history.observed).toBe(false);
+    previous.next({ phase: 'ready', locations: [restState], lastSuccessAt: 1, checkedAt: 1 });
+    expect(component.currentState()).toBeNull();
+    expect(component.selectedTrip()).toBeNull();
+  });
+  it('clears old marker and selection for missing coordinates, authorized empty and denial', () => {
+    const clear = vi.fn();
+    Object.assign(component as object, {
+      liveVehicleLayer: { clearLayers: clear },
+      liveMarker: {},
+    });
+    emit([{ ...restState, latitude: null }]);
+    expect(clear).toHaveBeenCalled();
+    expect((component as unknown as { liveMarker?: unknown }).liveMarker).toBeUndefined();
+    emit([]);
+    expect(component.currentState()).toBeNull();
+    emit([], 'denied');
+    expect(component.trips()).toEqual([]);
+    expect(component.errorMessage()).toBe('Tracking access unavailable.');
+  });
+  it('retains timestamped last-known on refresh warning and recovers with a new valid snapshot', () => {
+    emit([restState], 'warning');
+    expect(component.currentState()).toEqual(restState);
+    expect(component.tracking().lastSuccessAt).toBe(1);
+    expect(component.errorMessage()).toContain('Refresh failed');
+    emit([{ ...restState, speedMph: null }]);
+    expect(component.errorMessage()).toBeNull();
+    expect(component.currentState()?.speedMph).toBeNull();
+  });
+  it('closes denied history and only restores the live marker from a new fleet snapshot', () => {
+    const trip = {
+      startTime: restState.recordedAt, endTime: restState.recordedAt, pointCount: 1,
+      maxSpeedMph: 0, avgSpeedMph: 0, durationMinutes: 0, distanceMiles: 0,
+    };
+    component.mapMode.set('HISTORY');
+    component.trips.set([trip]);
+    component.showTrip(trip);
+    expect(component.selectedTrip()).toBe(trip);
+    render.mockClear();
+    history.error(new HttpErrorResponse({ status: 404 }));
+    expect(recheckAccess).toHaveBeenCalledOnce();
+    expect(recheckAccess).toHaveBeenCalledWith('fleet-1');
+    expect(component.mapMode()).toBe('LIVE');
+    expect(component.trips()).toEqual([]);
+    expect(component.selectedTrip()).toBeNull();
+    expect(component.currentState()).toBeNull();
+    expect(render).not.toHaveBeenCalled();
+    emit([], 'unresolved');
+    expect(component.errorMessage()).toContain('could not be verified');
+    expect(component.currentState()).toBeNull();
+    emit([restState]);
+    expect(component.currentState()).toEqual(restState);
+    expect(render).toHaveBeenLastCalledWith(restState, true);
+    expect(component.selectedTrip()).toBeNull();
+  });
+  it('requests state for a reopened component and unsubscribes on destroy', () => {
+    fixture.destroy();
+    expect(snapshots.observed).toBe(false);
+    fixture = createFixture();
+    component = fixture.componentInstance;
+    expect(watch).toHaveBeenCalledTimes(2);
+    expect(component.currentState()).toEqual(restState);
   });
 });

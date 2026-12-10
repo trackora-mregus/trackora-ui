@@ -1,5 +1,9 @@
+import { FleetTrackingService, emptyTracking } from '../../../../core/services/fleet-tracking.service';
+import { reportingLabel, reportedAtText, ignitionLabel, trackingPopup, textPopup, validPosition } from '../../../../shared/models/tracking-presentation';
+import { Subject, takeUntil } from 'rxjs';
 import {
   AfterViewInit,
+  effect, untracked,
   Component,
   DestroyRef,
   ElementRef,
@@ -19,19 +23,12 @@ import * as L from 'leaflet';
 
 import { TelematicsService } from '../../../../core/services/telematics.service';
 import {
-  LiveVehicleLocationEvent,
   TelematicsHistoryPoint,
   FleetTelematicsLocation,
   VehicleTrip
 } from '../../../../shared/models/fleet-map.models';
-import { FleetLiveLocationService } from '../../../../core/services/fleet-live-location.service';
+
 import {MatTooltip} from '@angular/material/tooltip';
-import {
-  createVehicleLiveStateAccumulator,
-  mergeAuthoritativeVehicleState,
-  mergeLiveVehicleEvent,
-  VehicleLiveStateAccumulator
-} from '../../../../shared/models/vehicle-live-state';
 
 type ValidTelematicsHistoryPoint =
   TelematicsHistoryPoint & {
@@ -77,7 +74,81 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
   private playbackPoints: TelematicsHistoryPoint[] = [];
   private playbackIndex = 0;
 
-  private readonly fleetLiveLocationService = inject(FleetLiveLocationService);
+  private readonly trackingService = inject(FleetTrackingService);
+  private readonly initialized = signal(false);
+  private readonly scopeCancel = new Subject<void>();
+  private readonly historyCancel = new Subject<void>();
+  readonly tracking = signal(emptyTracking());
+  readonly reportingLabel = reportingLabel;
+  readonly reportedAtText = reportedAtText;
+  readonly ignitionLabel = ignitionLabel;
+  readonly validPosition = validPosition;
+
+  constructor() {
+    effect(onCleanup => {
+      const fleet = this.fleetId();
+      const vehicle = this.vehicleId();
+      if (!this.initialized()) return;
+      untracked(() => this.clearTrackingView());
+      const subscription = untracked(() => this.trackingService.watch(fleet).subscribe(snapshot => {
+        if (this.destroyRef.destroyed || this.fleetId() !== fleet || this.vehicleId() !== vehicle) return;
+        this.tracking.set(snapshot);
+        this.loading.set(snapshot.phase === 'loading' || snapshot.phase === 'rechecking');
+        this.errorMessage.set(snapshot.phase === 'warning' ? 'Refresh failed. Showing last-known data when available.' :
+          snapshot.phase === 'unresolved' ? 'Fleet tracking access could not be verified. Positions are hidden.' :
+          snapshot.phase === 'denied' || snapshot.phase === 'signed-out' ? 'Tracking access unavailable.' : null);
+        if (snapshot.phase === 'denied' || snapshot.phase === 'signed-out' ||
+            snapshot.phase === 'rechecking' || snapshot.phase === 'unresolved') {
+          this.clearTrackingView();
+          this.map?.setView([29.1311, -82.1941], 13, { animate: false });
+          return;
+        }
+        const state = snapshot.locations.find(row => row.vehicleId === vehicle) ?? null;
+        const previous = this.currentState();
+        this.currentState.set(state);
+        if (!state || !validPosition(state)) {
+          this.liveVehicleLayer.clearLayers();
+          this.liveMarker = undefined;
+          this.map?.closePopup();
+          if (snapshot.phase === 'ready') {
+            this.historyCancel.next();
+            this.stopTripPlayback(true);
+            this.tripLayer.clearLayers();
+            this.trips.set([]);
+            this.selectedTrip.set(null);
+            this.playbackPoints = [];
+          }
+          return;
+        }
+        if (snapshot.phase !== 'warning' && this.mapMode() === 'LIVE') this.renderCurrentMarker(state, !previous || this.autoFollow());
+      }));
+      onCleanup(() => { subscription.unsubscribe(); this.scopeCancel.next(); });
+    });
+  }
+
+  private clearTrackingView(): void {
+    this.scopeCancel.next();
+    for (const timeout of this.pendingTimeouts) clearTimeout(timeout);
+    this.pendingTimeouts.clear();
+    this.clearTripView();
+    this.currentState.set(null);
+    this.liveVehicleLayer.clearLayers();
+    this.liveMarker = undefined;
+    this.map?.closePopup();
+  }
+
+  private clearTripView(): void {
+    this.historyCancel.next();
+    this.tripsLoading.set(false);
+    this.tripPage.set(0);
+    this.tripTotalPages.set(0);
+    this.stopTripPlayback(true);
+    this.tripLayer.clearLayers();
+    this.trips.set([]);
+    this.selectedTrip.set(null);
+    this.playbackPoints = [];
+    this.historyPoints.set([]);
+  }
 
   readonly fleetId = input.required<string>();
   readonly vehicleId = input.required<string>();
@@ -103,16 +174,12 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
   private markerLayer = L.layerGroup();
   private liveMarker?: L.Marker;
   private readonly liveVehicleLayer = L.layerGroup();
-  private liveState?: VehicleLiveStateAccumulator;
 
   ngAfterViewInit(): void {
-    this.liveState = createVehicleLiveStateAccumulator(this.vehicleId());
     this.initializeMap();
     this.observeMapSize();
 
-    this.loadCurrentState();
-    this.loadRange('TODAY');
-    this.subscribeToLiveUpdates();
+    this.initialized.set(true);
 
     this.scheduleTask(() => {
       this.map?.invalidateSize(true);
@@ -120,6 +187,7 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.clearTrackingView();
     this.resizeObserver?.disconnect();
 
     if (this.playbackTimer) {
@@ -161,8 +229,7 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
       this.map?.invalidateSize(true);
 
       if (
-        state?.latitude != null &&
-        state.longitude != null
+        validPosition(state)
       ) {
         this.map?.setView(
           [
@@ -176,8 +243,11 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
   }
 
   private scheduleTask(callback: () => void, delay: number): void {
+    const fleet = this.fleetId();
+    const vehicle = this.vehicleId();
     const timeout = setTimeout(() => {
       this.pendingTimeouts.delete(timeout);
+      if (this.destroyRef.destroyed || this.fleetId() !== fleet || this.vehicleId() !== vehicle) return;
       callback();
     }, delay);
     this.pendingTimeouts.add(timeout);
@@ -190,7 +260,7 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
     this.tripPage.set(0);
     this.reloadTrips();
 
-    if (this.map?.hasLayer(this.liveVehicleLayer)) {
+    if (this.mapMode() === 'HISTORY' && this.map?.hasLayer(this.liveVehicleLayer)) {
       this.map.removeLayer(this.liveVehicleLayer);
     }
 
@@ -252,8 +322,7 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
       const state = this.currentState();
 
       if (
-        state?.latitude != null &&
-        state.longitude != null
+        validPosition(state)
       ) {
         this.map?.panTo(
           [state.latitude, state.longitude],
@@ -284,132 +353,13 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
     this.tripLayer.addTo(this.map);
   }
 
-  private escapeHtml(value: string): string {
-    return value
-      .replaceAll('&', '&amp;')
-      .replaceAll('<', '&lt;')
-      .replaceAll('>', '&gt;')
-      .replaceAll('"', '&quot;')
-      .replaceAll("'", '&#039;');
-  }
-
-  private subscribeToLiveUpdates(): void {
-    const fleetId = this.fleetId();
-    const vehicleId = this.vehicleId();
-
-    this.fleetLiveLocationService
-      .connectToFleet(fleetId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: event => {
-          if (event.vehicleId !== vehicleId) {
-            return;
-          }
-
-          this.updateLiveVehicle(event);
-        },
-
-        error: error => {
-          console.error(
-            'Vehicle map WebSocket stream failed',
-            error
-          );
-        }
-      });
-  }
-
-  private updateLiveVehicle(
-    event: LiveVehicleLocationEvent
-  ): void {
-    const accumulator = this.getLiveStateAccumulator();
-    const merged = mergeLiveVehicleEvent(accumulator, event);
-    this.liveState = merged;
-
-    if (merged === accumulator || !merged.state) {
-      return;
-    }
-
-    const previous = this.currentState();
-    const updated = merged.state;
-    this.currentState.set(updated);
-
-    if (this.mapMode() !== 'LIVE') {
-      return;
-    }
-
-    this.renderCurrentMarker(updated);
-
-    if (
-      updated.latitude != null &&
-      updated.longitude != null &&
-      (updated.latitude !== previous?.latitude ||
-        updated.longitude !== previous?.longitude) &&
-      this.autoFollow()
-    ) {
-      this.map?.panTo(
-        [
-          updated.latitude,
-          updated.longitude
-        ],
-        {
-          animate: true,
-          duration: 0.5
-        }
-      );
-    }
-  }
-
-  private loadCurrentState(): void {
-    this.loading.set(true);
-    this.errorMessage.set(null);
-
-    this.telematicsService
-      .getCurrentVehicleState(this.vehicleId())
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: state => {
-          const merged = mergeAuthoritativeVehicleState(
-            this.getLiveStateAccumulator(),
-            state
-          );
-
-          this.liveState = merged;
-          this.loading.set(false);
-
-          if (!merged.state) {
-            return;
-          }
-
-          this.currentState.set(merged.state);
-
-          if (this.mapMode() === 'LIVE') {
-            this.renderCurrentMarker(merged.state, true);
-          }
-        },
-        error: error => {
-          this.loading.set(false);
-          this.errorMessage.set('Unable to load current vehicle state.');
-          console.error(
-            'Unable to load current vehicle state',
-            error
-          );
-        }
-      });
-  }
-
-  private getLiveStateAccumulator(): VehicleLiveStateAccumulator {
-    this.liveState ??= createVehicleLiveStateAccumulator(this.vehicleId());
-    return this.liveState;
-  }
-
   private renderCurrentMarker(
     state: FleetTelematicsLocation,
     centerMap = false
   ): void {
     if (
       !this.map ||
-      state.latitude == null ||
-      state.longitude == null
+      !validPosition(state)
     ) {
       return;
     }
@@ -438,36 +388,26 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  private buildVehiclePopup(
-    state: FleetTelematicsLocation
-  ): string {
-    return `
-    <strong>${this.escapeHtml(state.label)}</strong><br>
-    ${this.escapeHtml(state.licensePlate)}<br>
-    Status: ${this.escapeHtml(state.status)}<br>
-    Speed: ${state.speedMph ?? 0} mph<br>
-    Fuel: ${state.fuelLevelPercent ?? '—'}%<br>
-    Battery: ${
-      state.batteryVoltage != null
-        ? `${state.batteryVoltage} V`
-        : '—'
-    }<br>
-    Engine: ${
-      state.engineTempF != null
-        ? `${state.engineTempF} °F`
-        : '—'
-    }<br>
-    Odometer: ${
-      state.odometerMiles != null
-        ? `${state.odometerMiles} mi`
-        : '—'
-    }<br>
-    Last reported:
-    ${new Date(state.recordedAt).toLocaleString()}
-  `;
+  private buildVehiclePopup(state: FleetTelematicsLocation): HTMLElement {
+    return trackingPopup(state);
+  }
+
+  private handleHistoryFailure(error: { status?: number }): void {
+    if (![401, 403, 404].includes(error.status ?? 0)) return;
+    this.clearTripView();
+    this.mapMode.set('LIVE');
+    this.trackingService.recheckAccess(this.fleetId());
+    if (this.map && !this.map.hasLayer(this.liveVehicleLayer)) {
+      this.liveVehicleLayer.addTo(this.map);
+    }
   }
 
   private loadTrips(start: Date, end: Date): void {
+    const fleet = this.fleetId();
+    const vehicle = this.vehicleId();
+    const current = () => !this.destroyRef.destroyed && this.fleetId() === fleet && this.vehicleId() === vehicle;
+    this.historyCancel.next();
+    if (this.tracking().phase !== 'ready' && this.tracking().phase !== 'warning') return;
     this.tripsLoading.set(true);
 
     this.telematicsService
@@ -479,16 +419,18 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
         this.tripPage(),
         10
       )
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(takeUntil(this.scopeCancel), takeUntil(this.historyCancel), takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: response => {
+          if (!current()) return;
           this.trips.set(response.content ?? []);
           this.tripPage.set(response.page ?? 0);
           this.tripTotalPages.set(response.totalPages ?? 0);
           this.tripsLoading.set(false);
         },
         error: error => {
-          console.error('Unable to load vehicle trips', error);
+          if (!current()) return;
+          this.handleHistoryFailure(error);
           this.trips.set([]);
           this.tripsLoading.set(false);
         }
@@ -517,6 +459,11 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
   }
 
   showTrip(trip: VehicleTrip): void {
+    const fleet = this.fleetId();
+    const vehicle = this.vehicleId();
+    const current = () => !this.destroyRef.destroyed && this.fleetId() === fleet && this.vehicleId() === vehicle;
+    if (this.tracking().phase !== 'ready' && this.tracking().phase !== 'warning') return;
+    this.historyCancel.next();
     this.stopTripPlayback();
     this.selectedTrip.set(trip);
     this.tripLayer.clearLayers();
@@ -527,13 +474,13 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
         trip.startTime,
         trip.endTime
       )
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(takeUntil(this.scopeCancel), takeUntil(this.historyCancel), takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: points => {
+          if (!current()) return;
           const validPoints = points.filter(
             point =>
-              point.latitude !== null &&
-              point.longitude !== null
+              validPosition(point)
           );
 
           this.playbackPoints = validPoints;
@@ -588,7 +535,8 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
           });
         },
         error: error => {
-          console.error('Unable to load trip history', error);
+          if (!current()) return;
+          this.handleHistoryFailure(error);
         }
       });
   }
@@ -665,11 +613,11 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
         this.playbackMarker.setIcon(icon);
       }
 
-      this.playbackMarker.setPopupContent(`
+      this.playbackMarker.setPopupContent(textPopup(`
       <strong>Trip playback</strong><br>
       Speed: ${point.speedMph ?? 0} mph<br>
       Time: ${new Date(point.recordedAt).toLocaleString()}
-    `);
+    `));
 
       if (
         this.mapMode() === 'HISTORY' &&
@@ -750,7 +698,7 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
 
     this.resizeObserver = new ResizeObserver(() => {
       requestAnimationFrame(() => {
-        this.map?.invalidateSize(false);
+        if (!this.destroyRef.destroyed) this.map?.invalidateSize(false);
       });
     });
 
@@ -760,14 +708,10 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
   private createVehicleIcon(
     state: FleetTelematicsLocation
   ): L.DivIcon {
-    const heading = state.headingDegrees ?? 0;
+    const heading = Number.isFinite(state.headingDegrees) ? state.headingDegrees! : 0;
 
-    const color =
-      state.checkEngine
-        ? '#dc2626'
-        : state.status === 'OFFLINE'
-          ? '#64748b'
-          : '#2563eb';
+    const label = reportingLabel(state, this.tracking().checkedAt);
+    const color = label === 'Fresh report' ? '#2563eb' : label === 'Stale report' ? '#f59e0b' : '#64748b';
 
     return L.divIcon({
       className: 'vehicle-map-marker',

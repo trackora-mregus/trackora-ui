@@ -619,11 +619,19 @@
             @if (!pilotPresentation) {
               <mat-card class="telematics-card">
                 <mat-card-header>
-                  <mat-card-title>Live Telematics</mat-card-title>
+                  <mat-card-title>Latest Telematics</mat-card-title>
                   <mat-card-subtitle> Latest vehicle telemetry snapshot </mat-card-subtitle>
                 </mat-card-header>
 
                 <mat-card-content>
+                  <p role="status" aria-live="polite">
+                    {{ reportingLabel(latestTelematics(), tracking().checkedAt) }} · Ignition: {{ ignitionLabel() }}
+                    Position: {{ positionText(latestTelematics()) }}
+                    @if (tracking().phase === 'warning') {
+                      Refresh failed. Last successful snapshot: {{ tracking().lastSuccessAt ? (tracking().lastSuccessAt | date:'short') : 'Unavailable' }}.
+                    }
+                  </p>
+                  @if (tracking().phase === 'denied') { <p role="status">Tracking access unavailable.</p> }
                   @if (latestTelematics(); as telemetry) {
                     <div class="telematics-grid">
                       <!--                    <div class="telemetry-stat">-->
@@ -637,7 +645,7 @@
                         [class.danger]="(telemetry.fuelLevelPercent ?? 100) < 15"
                       >
                         <span>Fuel</span>
-                        <strong>{{ telemetry.fuelLevelPercent ?? 0 }}%</strong>
+                        <strong>{{ telemetry.fuelLevelPercent ?? 'Unknown' }}%</strong>
                       </div>
 
                       <div
@@ -645,7 +653,7 @@
                         [class.danger]="(telemetry.engineTempF ?? 0) > 230"
                       >
                         <span>Engine Temp</span>
-                        <strong>{{ telemetry.engineTempF ?? 0 }}°F</strong>
+                        <strong>{{ telemetry.engineTempF ?? 'Unknown' }}°F</strong>
                       </div>
 
                       <div
@@ -654,12 +662,12 @@
                         [class.danger]="(telemetry.batteryVoltage ?? 12.6) < 11.8"
                       >
                         <span>Battery</span>
-                        <strong>{{ telemetry.batteryVoltage ?? 0 }}V</strong>
+                        <strong>{{ telemetry.batteryVoltage ?? 'Unknown' }}V</strong>
                       </div>
 
                       <div class="telemetry-stat">
                         <span>Odometer</span>
-                        <strong>{{ telemetry.odometerMiles ?? 0 }} mi</strong>
+                        <strong>{{ telemetry.odometerMiles ?? 'Unknown' }} mi</strong>
                       </div>
 
                       <!--                    <div class="telemetry-stat">-->
@@ -674,11 +682,11 @@
 
                       <div class="telemetry-stat">
                         <span>Last Reported</span>
-                        <strong>{{ telemetry.recordedAt | date: 'short' }}</strong>
+                        <strong>{{ reportedAtText(telemetry.recordedAt, tracking().checkedAt) }}</strong>
                       </div>
                     </div>
                   } @else {
-                    <p class="subtext">No telematics data reported for this vehicle yet.</p>
+                    <p class="subtext">Position unavailable. Reporting history is unknown.</p>
                   }
 
                   <!--                <button-->
@@ -695,7 +703,7 @@
 
             <mat-card class="device-card">
               <mat-card-header>
-                <mat-card-title>Device Status</mat-card-title>
+                <mat-card-title>Device Reporting Age</mat-card-title>
               </mat-card-header>
 
               <mat-card-content>
