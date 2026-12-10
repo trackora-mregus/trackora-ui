@@ -418,7 +418,7 @@ export class FleetMapComponent implements AfterViewInit, OnDestroy {
 
   private getMarkerColor(location: FleetTelematicsLocation): string {
     const label = reportingLabel(location, this.tracking().checkedAt);
-    return label === 'Fresh report' ? '#2563eb' : label === 'Stale report' ? '#f59e0b' : '#64748b';
+    return label === 'Fresh GPS fix' ? '#2563eb' : label === 'Stale GPS fix' ? '#f59e0b' : '#64748b';
   }
 
   private createVehicleIcon(location: FleetTelematicsLocation): L.DivIcon {

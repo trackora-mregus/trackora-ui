@@ -27,20 +27,29 @@ const snapshot: FleetTelematicsLocation = {
   recordedAt: new Date(now).toISOString(),
 };
 describe('tracking presentation evidence', () => {
-  it('uses backend truncated minute thresholds and says reporting age', () => {
+  it('uses authoritative GPS time and the existing truncated minute thresholds', () => {
     const label = (age: number) =>
-      reportingLabel({ recordedAt: new Date(now - age * 60000).toISOString() }, now);
-    expect(label(5.99)).toBe('Fresh report');
-    expect(label(6)).toBe('Stale report');
-    expect(label(15.99)).toBe('Stale report');
-    expect(label(16)).toBe('Offline (reporting age)');
+      reportingLabel({ lastValidFixAt: new Date(now - age * 60000).toISOString() }, now);
+    expect(label(5.99)).toBe('Fresh GPS fix');
+    expect(label(6)).toBe('Stale GPS fix');
+    expect(label(15.99)).toBe('Stale GPS fix');
+    expect(label(16)).toBe('GPS fix overdue');
   });
   it('keeps a missing row distinct from invalid/unavailable timestamps and never invents never-reported', () => {
     expect(reportingLabel(null, now)).toBe('Position unavailable');
     for (const value of ['', 'invalid', new Date(now + 1).toISOString()]) {
-      expect(reportingLabel({ recordedAt: value }, now)).toBe('Reporting time unavailable');
+      expect(reportingLabel({ lastValidFixAt: value }, now)).toBe('Location age unknown');
       expect(reportedAtText(value, now)).toBe('Unavailable');
     }
+  });
+  it('never trusts a recent legacy marker clock as GPS evidence', () => {
+    expect(reportingLabel(snapshot, now)).toBe('Location age unknown');
+    expect(
+      reportingLabel(
+        { ...snapshot, lastValidFixAt: new Date(now - 16 * 60000).toISOString() },
+        now,
+      ),
+    ).toBe('GPS fix overdue');
   });
   it('preserves zero coordinates and rejects missing/nonfinite/out-of-range positions', () => {
     expect(validPosition(snapshot)).toBe(true);

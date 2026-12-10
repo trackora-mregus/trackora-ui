@@ -117,6 +117,20 @@ describe('VehicleMapComponent authoritative REST updates', () => {
     expect(activate).not.toHaveBeenCalled();
     expect(WebSocket).not.toHaveBeenCalled();
   });
+  it('keeps a recent legacy marker neutral and styles a stale authoritative GPS fix as stale', () => {
+    const now = Date.now();
+    emit([{...restState, recordedAt: new Date(now).toISOString()}]);
+    fixture.detectChanges();
+    let badge = fixture.nativeElement.querySelector('.status-badge') as HTMLElement;
+    expect(badge.textContent).toContain('Location age unknown');
+    expect(badge.classList.contains('online')).toBe(false);
+    emit([{...restState, recordedAt: new Date(now).toISOString(), lastValidFixAt: new Date(now - 10 * 60000).toISOString()}]);
+    fixture.detectChanges();
+    badge = fixture.nativeElement.querySelector('.status-badge') as HTMLElement;
+    expect(badge.textContent).toContain('Stale GPS fix');
+    expect(badge.classList.contains('stale')).toBe(true);
+    expect(badge.classList.contains('online')).toBe(false);
+  });
   it('keeps history separate while REST snapshots advance and renders latest state on returning to Live', () => {
     vi.useFakeTimers();
     component.mapMode.set('HISTORY');

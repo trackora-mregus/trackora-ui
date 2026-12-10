@@ -12,6 +12,9 @@ export interface FleetTelematicsLocation {
   fuelLevelPercent: number | null;
   checkEngine: boolean;
   headingDegrees: number | null;
+  // Optional additive GPS evidence. Legacy recordedAt is only a marker record clock.
+  lastValidFixAt?: string | null;
+  lastReportAt?: string | null;
   recordedAt: string;
 }
 

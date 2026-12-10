@@ -174,8 +174,8 @@
               @if (!pilotPresentation) {
               <small class="tracking-summary">
                 {{ reportingLabel(trackingFor(vehicle.id), tracking().checkedAt) }} · Ignition: {{ ignitionLabel() }}
-                <br>Position: {{ positionText(trackingFor(vehicle.id)) }}
-                <br>Last reported: {{ reportedAtText(trackingFor(vehicle.id)?.recordedAt, tracking().checkedAt) }}
+                <br>Last-known position: {{ positionText(trackingFor(vehicle.id)) }}
+                <br>Last valid GPS fix: {{ reportedAtText(trackingFor(vehicle.id)?.lastValidFixAt, tracking().checkedAt) }}
               </small>
               }
           </td>

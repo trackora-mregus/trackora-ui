@@ -711,7 +711,7 @@ export class VehicleMapComponent implements AfterViewInit, OnDestroy {
     const heading = Number.isFinite(state.headingDegrees) ? state.headingDegrees! : 0;
 
     const label = reportingLabel(state, this.tracking().checkedAt);
-    const color = label === 'Fresh report' ? '#2563eb' : label === 'Stale report' ? '#f59e0b' : '#64748b';
+    const color = label === 'Fresh GPS fix' ? '#2563eb' : label === 'Stale GPS fix' ? '#f59e0b' : '#64748b';
 
     return L.divIcon({
       className: 'vehicle-map-marker',

@@ -617,6 +617,7 @@
         <mat-tab [label]="pilotPresentation ? 'Assigned Device' : 'Telematics'">
           <section class="tab-content">
             @if (!pilotPresentation) {
+              <app-vehicle-onboarding [vehicleId]="v.id" [fleetId]="v.fleetId" />
               <mat-card class="telematics-card">
                 <mat-card-header>
                   <mat-card-title>Latest Telematics</mat-card-title>
@@ -626,7 +627,7 @@
                 <mat-card-content>
                   <p role="status" aria-live="polite">
                     {{ reportingLabel(latestTelematics(), tracking().checkedAt) }} · Ignition: {{ ignitionLabel() }}
-                    Position: {{ positionText(latestTelematics()) }}
+                    Last-known position: {{ positionText(latestTelematics()) }}
                     @if (tracking().phase === 'warning') {
                       Refresh failed. Last successful snapshot: {{ tracking().lastSuccessAt ? (tracking().lastSuccessAt | date:'short') : 'Unavailable' }}.
                     }
@@ -681,8 +682,8 @@
                       </div>
 
                       <div class="telemetry-stat">
-                        <span>Last Reported</span>
-                        <strong>{{ reportedAtText(telemetry.recordedAt, tracking().checkedAt) }}</strong>
+                        <span>Last valid GPS fix</span>
+                        <strong>{{ reportedAtText(telemetry.lastValidFixAt, tracking().checkedAt) }}</strong>
                       </div>
                     </div>
                   } @else {
