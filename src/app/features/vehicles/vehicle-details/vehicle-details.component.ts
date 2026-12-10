@@ -1,3 +1,7 @@
+import { AuthService } from '../../../core/auth/auth.service';
+import { FleetTrackingService, emptyTracking } from '../../../core/services/fleet-tracking.service';
+import { reportingLabel, reportedAtText, ignitionLabel, positionText } from '../../../shared/models/tracking-presentation';
+import { Subscription } from 'rxjs';
 import { classifyHttpFailure, failureText } from '../../../core/http/http-failure';
 import { PilotMaintenanceDocuments } from '../../../core/services/pilot-maintenance-documents.service';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -76,6 +80,15 @@ import { FleetTelematicsLocation } from '../../../shared/models/fleet-map.models
   styleUrl: './vehicle-details.component.css',
 })
 export class VehicleDetailsComponent implements OnInit {
+  readonly tracking = signal(emptyTracking());
+  private readonly trackingService = inject(PILOT_PRESENTATION) ? null : inject(FleetTrackingService);
+  private readonly auth = inject(AuthService);
+  private trackingSubscription?: Subscription;
+  readonly reportingLabel = reportingLabel;
+  readonly reportedAtText = reportedAtText;
+  readonly ignitionLabel = ignitionLabel;
+  readonly positionText = positionText;
+
   readonly pilotPresentation = inject(PILOT_PRESENTATION);
   readonly pilotMaintenanceDocuments = inject(PilotMaintenanceDocuments);
   private readonly destroyRef = inject(DestroyRef);
@@ -175,7 +188,9 @@ export class VehicleDetailsComponent implements OnInit {
   }
 
   ngOnInit(): void {
-    if (this.pilotPresentation && this.route.paramMap) {
+    this.destroyRef.onDestroy(() => this.trackingSubscription?.unsubscribe());
+    this.auth.sessionEnded$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => this.resetPilotVehicle(''));
+    if (this.route.paramMap) {
       this.route.paramMap
         .pipe(
           map((params) => params.get('vehicleId')),
@@ -213,16 +228,14 @@ export class VehicleDetailsComponent implements OnInit {
   }
 
   loadLatestTelematics(vehicleId: string): void {
-    if (this.pilotPresentation) return;
-    this.telematicsService.getCurrentVehicleState(vehicleId).subscribe({
-      next: (data) => {
-        // console.log('Latest vehicle telematics:', data);
-        this.latestTelematics.set(data);
-      },
-      error: (err) => {
-        // console.error('Latest telematics failed:', err);
-        this.latestTelematics.set(null);
-      },
+    if (this.pilotPresentation || !this.auth.isAuthenticated()) return;
+    const vehicle = this.vehicle();
+    if (!vehicle || vehicle.id !== vehicleId) return;
+    this.trackingSubscription?.unsubscribe();
+    this.trackingSubscription = this.trackingService?.watch(vehicle.fleetId).subscribe(state => {
+      this.tracking.set(state);
+      this.latestTelematics.set(state.locations.find(row => row.vehicleId === vehicleId) ?? null);
+
     });
   }
 
@@ -231,7 +244,7 @@ export class VehicleDetailsComponent implements OnInit {
   }
 
   loadVehicle(vehicleId: string): void {
-    if (this.pilotPresentation) this.resetPilotVehicle(vehicleId);
+    this.resetPilotVehicle(vehicleId);
     this.loading.set(true);
     this.errorMessage.set(null);
 
@@ -254,7 +267,8 @@ export class VehicleDetailsComponent implements OnInit {
       error: (err) => {
         this.loading.set(false);
         // this.errorMessage.set('Unable to load vehicle.');
-        this.notificationService.error(err?.error?.message ?? 'Unable to load vehicle.');
+        this.vehicle.set(null);
+        this.errorMessage.set('Unable to load vehicle.');
       },
     });
   }
@@ -757,13 +771,17 @@ export class VehicleDetailsComponent implements OnInit {
   }
 
   private vehicleRequest<T>(request: Observable<T>): Observable<T> {
-    return this.pilotPresentation
-      ? request.pipe(takeUntil(this.vehicleScope), takeUntilDestroyed(this.destroyRef))
-      : request;
+    return request.pipe(takeUntil(this.vehicleScope), takeUntil(this.auth.sessionEnded$), takeUntilDestroyed(this.destroyRef));
   }
 
   private resetPilotVehicle(vehicleId: string): void {
     this.vehicleScope.next();
+    this.trackingSubscription?.unsubscribe();
+    this.tracking.set(emptyTracking());
+    this.latestTelematics.set(null);
+    this.fuelLogs.set([]);
+    this.alerts.set([]);
+    this.latestInsight.set(null);
     this.uploadError.set(null);
     this.pilotMaintenanceDocuments.selectVehicle(vehicleId);
     this.vehicle.set(null);
@@ -774,28 +792,13 @@ export class VehicleDetailsComponent implements OnInit {
     this.loading.set(false);
   }
 
-  getDeviceStatus(): 'ONLINE' | 'STALE' | 'OFFLINE' {
-    const device = this.device();
-
-    if (!device?.lastSeenAt) {
-      return 'OFFLINE';
-    }
-
-    const lastSeen = new Date(device.lastSeenAt).getTime();
-    const minutesAgo = (Date.now() - lastSeen) / 1000 / 60;
-
-    if (minutesAgo <= 10) {
-      return 'ONLINE';
-    }
-
-    if (minutesAgo <= 60) {
-      return 'STALE';
-    }
-
-    return 'OFFLINE';
+  getDeviceStatus(): string {
+    const timestamp = this.device()?.lastSeenAt;
+    return timestamp ? reportingLabel({ recordedAt: timestamp }) : 'Reporting time unavailable';
   }
 
   getDeviceStatusClass(): string {
-    return this.getDeviceStatus().toLowerCase();
+    const status = this.getDeviceStatus();
+    return status === 'Fresh report' ? 'online' : status === 'Stale report' ? 'stale' : 'offline';
   }
 }

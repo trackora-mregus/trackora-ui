@@ -95,6 +95,9 @@
     </mat-card>
   }
 
+  @if (tracking().phase === 'warning') {
+    <p role="status">Last successful snapshot: {{ tracking().lastSuccessAt ? (tracking().lastSuccessAt | date:'short') : 'Unavailable' }}.</p>
+  }
   <div class="map-shell">
     <div #mapContainer class="map-container"></div>
 
@@ -111,7 +114,7 @@
     @if (
       mapMode() === 'LIVE' &&
       !loading() &&
-      !currentState() &&
+      !validPosition(currentState()) &&
       !errorMessage()
       ) {
       <div class="empty-overlay">
@@ -120,7 +123,7 @@
         <strong>No current location found</strong>
 
         <span>
-        This vehicle has not reported a valid location.
+        Position unavailable. Reporting history is unknown.
       </span>
       </div>
     }
@@ -136,11 +139,11 @@
 
         <span
           class="status-badge"
-          [class.online]="state.status === 'ONLINE'"
-          [class.stale]="state.status === 'STALE'"
-          [class.offline]="state.status === 'OFFLINE'"
+          [class.online]="reportingLabel(state, tracking().checkedAt) === 'Fresh report'"
+          [class.stale]="reportingLabel(state, tracking().checkedAt) === 'Stale report'"
+          [class.offline]="reportingLabel(state, tracking().checkedAt) === 'Offline (reporting age)'"
         >
-        {{ state.status }}
+        {{ reportingLabel(state, tracking().checkedAt) }} · Ignition: {{ ignitionLabel() }}
       </span>
       </header>
 
@@ -149,7 +152,7 @@
           <mat-icon>speed</mat-icon>
           <span>Speed</span>
           <strong>
-            {{ state.speedMph ?? 0 | number:'1.0-1' }} mph
+            {{ state.speedMph ?? 'Unknown' }} mph
           </strong>
         </article>
 
@@ -205,7 +208,7 @@
           <mat-icon>schedule</mat-icon>
           <span>Last Reported</span>
           <strong>
-            {{ state.recordedAt | date:'short' }}
+            {{ reportedAtText(state.recordedAt, tracking().checkedAt) }}
           </strong>
         </article>
 

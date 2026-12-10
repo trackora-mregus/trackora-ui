@@ -1,3 +1,6 @@
+import { AuthService } from '../../../core/auth/auth.service';
+import { FleetTrackingService } from '../../../core/services/fleet-tracking.service';
+import { of } from 'rxjs';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { HttpResponse, provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
@@ -83,6 +86,7 @@ describe('vehicle detail maintenance discovery', () => {
       imports: [VehicleDetailsComponent],
       providers: [
         provideRouter([]),
+        { provide: FleetTrackingService, useValue: { watch: vi.fn(() => of({ phase: 'ready', locations: [], checkedAt: 0, lastSuccessAt: 0 })), deny: vi.fn() } },
         provideHttpClient(
           withInterceptors([
             (request, next) => {
@@ -294,8 +298,9 @@ describe('vehicle detail maintenance discovery', () => {
     expect(feedback.success).not.toHaveBeenCalled();
   });
 
-  it('preserves nonpilot eager fan-out and does not install the pilot route-change behavior', () => {
+  it('preserves nonpilot eager fan-out and scopes it to route changes', () => {
     pilot = false;
+    vi.spyOn(TestBed.inject(AuthService), 'isAuthenticated').mockReturnValue(true);
     create();
     finish('one', [record('a'), record('b')]);
     list('a').flush([doc]);
@@ -303,12 +308,16 @@ describe('vehicle detail maintenance discovery', () => {
     http.expectOne(`${api}/vehicles/one/fuel-logs`).flush([]);
     http.expectOne(`${api}/fleets/fleet-sentinel/alerts`).flush([]);
     http.expectOne(`${api}/vehicles/one/ai/insights/latest`).flush(null);
-    http.expectOne(`${api}/vehicles/one/telematics/current`).flush(null);
+    expect(TestBed.inject(FleetTrackingService).watch).toHaveBeenCalledWith('fleet-sentinel');
+    http.expectNone(`${api}/vehicles/one/telematics/current`);
     expect(component.maintenanceDocuments()).toEqual({ a: [doc], b: [] });
-    params.next(convertToParamMap({ vehicleId: 'two' }));
-    http.expectNone(() => true);
     component.onMaintenanceDocumentSelected(inputEvent(), record('a'));
     http.expectOne(`${api}/maintenance/a/documents`).flush({ ...doc, id: 'new-doc' });
     expect(component.maintenanceDocuments()['a'][0].id).toBe('new-doc');
+    params.next(convertToParamMap({ vehicleId: 'two' }));
+    const pending = http.expectOne(`${api}/vehicles/two`);
+    expect(component.vehicle()).toBeNull();
+    fixture.destroy();
+    expect(pending.cancelled).toBe(true);
   });
 });

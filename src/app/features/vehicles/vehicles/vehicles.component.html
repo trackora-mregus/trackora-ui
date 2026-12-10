@@ -126,6 +126,15 @@
 
   @if (!loading() && vehicles().length > 0) {
     <mat-card>
+      @if (!pilotPresentation) {
+      <p class="tracking-summary" role="status" aria-live="polite">
+        Tracking refreshes every 30 seconds. Ignition: Unknown.
+        @if (tracking().phase === 'warning') {
+          Refresh failed. Last successful snapshot: {{ tracking().lastSuccessAt ? (tracking().lastSuccessAt | date:'short') : 'Unavailable' }}.
+        }
+        @if (tracking().phase === 'denied') { Tracking access unavailable. }
+      </p>
+      }
       <table mat-table [dataSource]="paginatedVehicles()" class="vehicles-table">
         <ng-container matColumnDef="vehicle">
           <th mat-header-cell *matHeaderCellDef>Vehicle</th>
@@ -162,6 +171,13 @@
             <span class="status-pill" [class]="vehicle.status.toLowerCase()">
               {{ vehicle.status }}
             </span>
+              @if (!pilotPresentation) {
+              <small class="tracking-summary">
+                {{ reportingLabel(trackingFor(vehicle.id), tracking().checkedAt) }} · Ignition: {{ ignitionLabel() }}
+                <br>Position: {{ positionText(trackingFor(vehicle.id)) }}
+                <br>Last reported: {{ reportedAtText(trackingFor(vehicle.id)?.recordedAt, tracking().checkedAt) }}
+              </small>
+              }
           </td>
         </ng-container>
 

@@ -1,3 +1,7 @@
+import { AuthService } from '../../../core/auth/auth.service';
+import { FleetTrackingService, emptyTracking } from '../../../core/services/fleet-tracking.service';
+import { reportingLabel, reportedAtText, ignitionLabel, positionText } from '../../../shared/models/tracking-presentation';
+import { Subscription } from 'rxjs';
 import { PILOT_PRESENTATION } from '../../../core/config/pilot-presentation';
 import { classifyHttpFailure, failureText } from '../../../core/http/http-failure';
 import { Component, DestroyRef, inject, OnInit, signal } from '@angular/core';
@@ -46,6 +50,29 @@ import {NotificationService} from '../../../core/services/notification.service';
   styleUrl: './vehicles.component.css'
 })
 export class VehiclesComponent implements OnInit {
+  readonly tracking = signal(emptyTracking());
+  private readonly trackingService = inject(PILOT_PRESENTATION) ? null : inject(FleetTrackingService);
+  private readonly auth = inject(AuthService);
+  private trackingSubscription?: Subscription;
+  readonly reportingLabel = reportingLabel;
+  readonly reportedAtText = reportedAtText;
+  readonly ignitionLabel = ignitionLabel;
+  readonly positionText = positionText;
+  private trackingFleet = '';
+  trackingFor(id: string) { return this.tracking().locations.find(row => row.vehicleId === id); }
+  private trackFleet(fleetId: string): void {
+    if (this.pilotPresentation) return;
+    if (this.trackingFleet === fleetId && this.trackingSubscription && !this.trackingSubscription.closed) return;
+    this.trackingSubscription?.unsubscribe();
+    this.trackingFleet = fleetId;
+    this.tracking.set(emptyTracking());
+    if (!this.auth.isAuthenticated()) return;
+    this.trackingSubscription = this.trackingService?.watch(fleetId).subscribe(state => {
+      this.tracking.set(state);
+
+    });
+  }
+
   readonly pilotPresentation = inject(PILOT_PRESENTATION);
   private readonly destroyRef = inject(DestroyRef);
   private readonly vehicleLoadScope = new Subject<void>();
@@ -94,6 +121,12 @@ export class VehiclesComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    this.destroyRef.onDestroy(() => this.trackingSubscription?.unsubscribe());
+    this.auth.sessionEnded$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {
+      this.vehicleLoadScope.next();
+      this.vehicles.set([]);
+      this.tracking.set({ ...emptyTracking(), phase: 'signed-out' });
+    });
     this.loadFleets();
   }
 
@@ -112,7 +145,7 @@ export class VehiclesComponent implements OnInit {
     this.loading.set(true);
     this.errorMessage.set(null);
 
-    this.fleetService.getMyFleets().subscribe({
+    this.fleetService.getMyFleets().pipe(takeUntil(this.auth.sessionEnded$), takeUntilDestroyed(this.destroyRef)).subscribe({
       next: fleets => {
         this.fleets.set(fleets);
 
@@ -148,19 +181,24 @@ export class VehiclesComponent implements OnInit {
   }
 
   loadVehicles(fleetId: string): void {
+    this.trackFleet(fleetId);
     this.vehicleLoadScope.next();
     this.loading.set(true);
     this.errorMessage.set(null);
 
     this.vehicleService
       .getFleetVehicles(fleetId)
-      .pipe(takeUntil(this.vehicleLoadScope), takeUntilDestroyed(this.destroyRef))
+      .pipe(takeUntil(this.vehicleLoadScope), takeUntil(this.auth.sessionEnded$), takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: vehicles => {
           this.vehicles.set(vehicles);
           this.loading.set(false);
         },
-        error: () => {
+        error: (error: { status?: number }) => {
+          if ([401, 403, 404].includes(error.status ?? 0)) {
+            this.vehicles.set([]);
+            this.trackingService?.deny(fleetId);
+          }
           this.loading.set(false);
           this.errorMessage.set('Unable to load vehicles.');
         }

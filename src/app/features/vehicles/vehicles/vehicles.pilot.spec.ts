@@ -1,3 +1,4 @@
+import { FleetTrackingService } from '../../../core/services/fleet-tracking.service';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
@@ -26,6 +27,10 @@ describe('pilot Vehicles', () => {
       imports: [VehiclesComponent],
       providers: [
         provideRouter([]),
+        { provide: FleetTrackingService, useFactory: () => {
+          if (pilotMode) throw new Error('Pilot must not instantiate tracking');
+          return new FleetTrackingService();
+        } },
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: PILOT_PRESENTATION, useFactory: () => pilotMode },
@@ -59,6 +64,12 @@ describe('pilot Vehicles', () => {
     expect(controller.match(() => true)).toEqual([]);
     expect(fixture.nativeElement.querySelector('mat-select')).not.toBeNull();
     expect(fixture.nativeElement.querySelector('.create-card')).toBeNull();
+  });
+
+  it('does not instantiate tracking or request telemetry for an authenticated pilot inventory', () => {
+    localStorage.setItem('fleetwise_token', 'synthetic-session');
+    start(); controller.expectNone(request => request.url.includes('/telematics/'));
+    expect(fixture.nativeElement.textContent).not.toContain('Tracking refreshes');
   });
 
   it('suppresses create and external VIN decode at source', () => {

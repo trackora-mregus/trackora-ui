@@ -82,3 +82,5 @@
   --mdc-snackbar-container-color: #2563eb;
   --mdc-snackbar-supporting-text-color: white;
 }
+
+.tracking-summary { display: block; white-space: normal; overflow-wrap: anywhere; padding: .5rem; }
