@@ -28,17 +28,28 @@ export function reportingTime(value: string | null | undefined, now = Date.now()
   return Number.isFinite(time) && time <= now ? time : null;
 }
 
-// Match the pinned backend's truncated-minute thresholds. These describe age,
-// never a device's proven network connectivity. A missing row does not prove no reporting history.
+// Use the authoritative GPS clock only. Missing evidence in older DTOs stays unknown.
+// Truncated-minute thresholds match existing scoped tracking (5 / 15 minutes).
 export function reportingLabel(
-  value: Pick<FleetTelematicsLocation, 'recordedAt'> | null | undefined,
+  value: { lastValidFixAt?: string | null } | null | undefined,
   now = Date.now(),
 ): string {
   if (!value) return 'Position unavailable';
-  const time = reportingTime(value.recordedAt, now);
-  if (time === null) return 'Reporting time unavailable';
+  const time = reportingTime(value.lastValidFixAt, now);
+  if (time === null) return 'Location age unknown';
   const minutes = Math.floor((now - time) / 60000);
-  return minutes <= 5 ? 'Fresh report' : minutes <= 15 ? 'Stale report' : 'Offline (reporting age)';
+  return minutes <= 5 ? 'Fresh GPS fix' : minutes <= 15 ? 'Stale GPS fix' : 'GPS fix overdue';
+}
+
+export function deviceReportLabel(value: string | null | undefined, now = Date.now()): string {
+  const time = reportingTime(value, now);
+  if (time === null) return 'Report time unavailable';
+  const minutes = Math.floor((now - time) / 60000);
+  return minutes <= 5
+    ? 'Recent device report'
+    : minutes <= 15
+      ? 'Stale device report'
+      : 'Device report overdue';
 }
 
 export function positionText(value: FleetTelematicsLocation | null | undefined): string {
@@ -66,6 +77,6 @@ export function textPopup(text: string): HTMLElement {
 export function trackingPopup(value: FleetTelematicsLocation): HTMLElement {
   const node = document.createElement('div');
   node.style.whiteSpace = 'pre-line';
-  node.textContent = `${value.label}\n${value.licensePlate ?? ''}\n${reportingLabel(value)}\nIgnition: ${ignitionLabel()}\nSpeed: ${value.speedMph ?? 'Unknown'} mph\nLast reported: ${reportedAtText(value.recordedAt)}`;
+  node.textContent = `${value.label}\n${value.licensePlate ?? ''}\n${reportingLabel(value)}\nIgnition: ${ignitionLabel()}\nSpeed: ${value.speedMph ?? 'Unknown'} mph\nLast valid GPS fix: ${reportedAtText(value.lastValidFixAt)}\nLast device report: ${reportedAtText(value.lastReportAt)}\nLast-known marker record: ${reportedAtText(value.recordedAt)}`;
   return node;
 }

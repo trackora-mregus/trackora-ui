@@ -3,40 +3,59 @@ import { Injectable } from '@angular/core';
 import { HttpContext, HttpClient } from '@angular/common/http';
 
 import { environment } from '../../../environments/environment';
-import {TelematicsDevice, TelematicsEvent} from '../../shared/models/telematics.models';
-import {FleetTelematicsLocation, PageResponse, VehicleTrip} from '../../shared/models/fleet-map.models';
+import { TelematicsDevice, TelematicsEvent } from '../../shared/models/telematics.models';
+import {
+  FleetTelematicsLocation,
+  PageResponse,
+  VehicleTrip,
+} from '../../shared/models/fleet-map.models';
 import { TelematicsHistoryPoint } from '../../shared/models/fleet-map.models';
-import {Observable} from 'rxjs';
+import { Observable, map } from 'rxjs';
+import { DeviceOnboarding, parseOnboarding } from '../../shared/models/device-onboarding.models';
 
 @Injectable({
-  providedIn: 'root'
+  providedIn: 'root',
 })
 export class TelematicsService {
   constructor(private http: HttpClient) {}
 
+  getOnboarding(vehicleId: string): Observable<DeviceOnboarding> {
+    return this.http
+      .get<unknown>(
+        `${environment.apiBaseUrl}/vehicles/${encodeURIComponent(vehicleId)}/telematics/onboarding`,
+        { context: new HttpContext().set(LOCAL_FAILURE_FEEDBACK, true) },
+      )
+      .pipe(map(parseOnboarding));
+  }
+
+  assignGeometrisDevice(vehicleId: string, serialNumber: string): Observable<unknown> {
+    return this.http.post<unknown>(
+      `${environment.apiBaseUrl}/telematics/devices`,
+      { vehicleId, provider: 'GEOMETRIS', serialNumber },
+      { context: new HttpContext().set(LOCAL_FAILURE_FEEDBACK, true) },
+    );
+  }
+
   getLatestForVehicle(vehicleId: string) {
     return this.http.get<TelematicsEvent>(
-      `${environment.apiBaseUrl}/vehicles/${vehicleId}/telematics/latest`
+      `${environment.apiBaseUrl}/vehicles/${vehicleId}/telematics/latest`,
     );
   }
 
   createEvent(event: Partial<TelematicsEvent> & { vehicleId: string }) {
-    return this.http.post<TelematicsEvent>(
-      `${environment.apiBaseUrl}/telematics/events`,
-      event
-    );
+    return this.http.post<TelematicsEvent>(`${environment.apiBaseUrl}/telematics/events`, event);
   }
 
   getDevicesForVehicle(vehicleId: string) {
     return this.http.get<TelematicsDevice[]>(
-      `${environment.apiBaseUrl}/vehicles/${vehicleId}/telematics/devices`
+      `${environment.apiBaseUrl}/vehicles/${vehicleId}/telematics/devices`,
     );
   }
 
   getFleetLocations(fleetId: string) {
     return this.http.get<FleetTelematicsLocation[]>(
       `${environment.apiBaseUrl}/fleets/${fleetId}/telematics/latest`,
-      { context: new HttpContext().set(LOCAL_FAILURE_FEEDBACK, true) }
+      { context: new HttpContext().set(LOCAL_FAILURE_FEEDBACK, true) },
     );
   }
 
@@ -46,9 +65,9 @@ export class TelematicsService {
       {
         params: {
           start,
-          end
-        }
-      }
+          end,
+        },
+      },
     );
   }
 
@@ -58,7 +77,7 @@ export class TelematicsService {
     end: string,
     gapMinutes = 5,
     page = 0,
-    size = 10
+    size = 10,
   ) {
     return this.http.get<PageResponse<VehicleTrip>>(
       `${environment.apiBaseUrl}/vehicles/${vehicleId}/telematics/trips`,
@@ -68,17 +87,15 @@ export class TelematicsService {
           end,
           gapMinutes,
           page,
-          size
-        }
-      }
+          size,
+        },
+      },
     );
   }
 
-  getCurrentVehicleState(
-    vehicleId: string
-  ): Observable<FleetTelematicsLocation> {
+  getCurrentVehicleState(vehicleId: string): Observable<FleetTelematicsLocation> {
     return this.http.get<FleetTelematicsLocation>(
-      `${environment.apiBaseUrl}/vehicles/${vehicleId}/telematics/current`
+      `${environment.apiBaseUrl}/vehicles/${vehicleId}/telematics/current`,
     );
   }
 }

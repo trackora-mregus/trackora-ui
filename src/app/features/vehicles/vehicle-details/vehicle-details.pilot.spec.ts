@@ -1,3 +1,4 @@
+import { VehicleOnboardingComponent } from './vehicle-onboarding/vehicle-onboarding.component';
 import { AuthService } from '../../../core/auth/auth.service';
 import { FleetTrackingService } from '../../../core/services/fleet-tracking.service';
 import { of } from 'rxjs';
@@ -144,6 +145,8 @@ describe('pilot vehicle detail', () => {
       await fixture.whenStable();
     }
     expect(fixture.debugElement.query(By.directive(VehicleMapComponent))).toBeNull();
+    expect(fixture.debugElement.query(By.directive(VehicleOnboardingComponent))).toBeNull();
+    controller.expectNone(`${api}/vehicles/${vehicle.id}/telematics/onboarding`);
     expect(mapLifecycle).not.toHaveBeenCalled();
     expect(activate).not.toHaveBeenCalled();
     expect(webSocket).not.toHaveBeenCalled();
@@ -320,6 +323,18 @@ describe('pilot vehicle detail', () => {
       'Telematics',
       'Map',
     ]);
+    tabs.at(-2)!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.debugElement.query(By.directive(VehicleOnboardingComponent))).not.toBeNull();
+    controller.expectOne(`${api}/vehicles/${vehicle.id}/telematics/onboarding`).flush({
+      canAssign: false,
+      assignmentState: 'UNAVAILABLE',
+      firstValidFixAt: null,
+      lastValidFixAt: null,
+      lastReportAt: null,
+    });
     tabs.at(-1)!.click();
     fixture.detectChanges();
     await fixture.whenStable();

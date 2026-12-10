@@ -1,6 +1,7 @@
+import { VehicleOnboardingComponent } from './vehicle-onboarding/vehicle-onboarding.component';
 import { AuthService } from '../../../core/auth/auth.service';
 import { FleetTrackingService, emptyTracking } from '../../../core/services/fleet-tracking.service';
-import { reportingLabel, reportedAtText, ignitionLabel, positionText } from '../../../shared/models/tracking-presentation';
+import { deviceReportLabel, reportingLabel, reportedAtText, ignitionLabel, positionText } from '../../../shared/models/tracking-presentation';
 import { Subscription } from 'rxjs';
 import { classifyHttpFailure, failureText } from '../../../core/http/http-failure';
 import { PilotMaintenanceDocuments } from '../../../core/services/pilot-maintenance-documents.service';
@@ -75,6 +76,7 @@ import { FleetTelematicsLocation } from '../../../shared/models/fleet-map.models
     MatSelectModule,
     MatSnackBarModule,
     VehicleMapComponent,
+    VehicleOnboardingComponent,
   ],
   templateUrl: './vehicle-details.component.html',
   styleUrl: './vehicle-details.component.css',
@@ -794,11 +796,11 @@ export class VehicleDetailsComponent implements OnInit {
 
   getDeviceStatus(): string {
     const timestamp = this.device()?.lastSeenAt;
-    return timestamp ? reportingLabel({ recordedAt: timestamp }) : 'Reporting time unavailable';
+    return deviceReportLabel(timestamp);
   }
 
   getDeviceStatusClass(): string {
     const status = this.getDeviceStatus();
-    return status === 'Fresh report' ? 'online' : status === 'Stale report' ? 'stale' : 'offline';
+    return status === 'Recent device report' ? 'online' : status === 'Stale device report' ? 'stale' : 'offline';
   }
 }

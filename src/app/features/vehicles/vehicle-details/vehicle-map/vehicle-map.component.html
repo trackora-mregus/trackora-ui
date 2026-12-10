@@ -139,9 +139,9 @@
 
         <span
           class="status-badge"
-          [class.online]="reportingLabel(state, tracking().checkedAt) === 'Fresh report'"
-          [class.stale]="reportingLabel(state, tracking().checkedAt) === 'Stale report'"
-          [class.offline]="reportingLabel(state, tracking().checkedAt) === 'Offline (reporting age)'"
+          [class.online]="reportingLabel(state, tracking().checkedAt) === 'Fresh GPS fix'"
+          [class.stale]="reportingLabel(state, tracking().checkedAt) === 'Stale GPS fix'"
+          [class.offline]="reportingLabel(state, tracking().checkedAt) === 'GPS fix overdue'"
         >
         {{ reportingLabel(state, tracking().checkedAt) }} · Ignition: {{ ignitionLabel() }}
       </span>
@@ -206,9 +206,9 @@
 
         <article>
           <mat-icon>schedule</mat-icon>
-          <span>Last Reported</span>
+          <span>Last valid GPS fix</span>
           <strong>
-            {{ reportedAtText(state.recordedAt, tracking().checkedAt) }}
+            {{ reportedAtText(state.lastValidFixAt, tracking().checkedAt) }}
           </strong>
         </article>
 

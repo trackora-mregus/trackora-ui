@@ -105,6 +105,8 @@ describe('shared list/detail tracking and inventory boundary', () => {
       detail.componentInstance.latestTelematics(),
     );
     expect(inventory.componentInstance.positionText(row)).toBe('0, 0');
+    expect(inventory.componentInstance.reportingLabel(row)).toBe('Location age unknown');
+    expect(detail.componentInstance.reportingLabel(row)).toBe('Location age unknown');
     expect(detail.componentInstance.ignitionLabel()).toBe('Unknown');
     emit([{ ...row, speedMph: 50 }]);
     expect(inventory.componentInstance.ignitionLabel()).toBe('Unknown');

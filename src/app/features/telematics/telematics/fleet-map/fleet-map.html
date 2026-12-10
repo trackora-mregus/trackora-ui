@@ -2,7 +2,7 @@
 
   <h2>Fleet Map</h2>
   <p class="tracking-summary" role="status" aria-live="polite">
-    Latest positions · refreshed every 30 seconds. Ignition: Unknown.
+    Last-known positions · refreshed every 30 seconds. Ignition: Unknown.
     @if (tracking().phase === 'warning') {
       Refresh failed. Last successful snapshot: {{ tracking().lastSuccessAt ? (tracking().lastSuccessAt | date:'short') : 'Unavailable' }}.
     }
