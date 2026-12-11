@@ -58,34 +58,82 @@ describe('vehicle onboarding through real HTTP and template entry points', () =>
     http.expectOne(url()).flush(allowed);
     fixture.detectChanges();
   }
-  function submit() {
-    component().serial.setValue('SYNTHETIC-SERIAL');
-    component().assign();
+  const panel = () => fixture.nativeElement.querySelector('mat-card') as HTMLElement;
+  const form = () => panel().querySelector('form') as HTMLFormElement;
+  const button = () => form().querySelector('button[type="submit"]') as HTMLButtonElement;
+  function enterSerial(value = 'SYNTHETIC-SERIAL') {
+    const input = form().querySelector('input') as HTMLInputElement;
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
   }
-  it('renders server-authorized controls and rechecks before the exact Geometris POST', () => {
+  function submit() {
+    enterSerial();
+    button().click();
+  }
+  it.each(['button click', 'implicit form submission'] as const)(
+    'rechecks permission before the exact Geometris POST on %s without losing the panel',
+    (interaction) => {
+      allow();
+      const originalPanel = panel();
+      const originalUrl = window.location.href;
+      enterSerial();
+      const nativeSubmits = vi.fn((event: Event) => event.defaultPrevented);
+      form().addEventListener('submit', nativeSubmits);
+      if (interaction === 'button click') {
+        button().click();
+      } else {
+        // jsdom does not perform Enter's default action. Exercise the same native form
+        // submission path; real keyboard activation is covered in the browser walkthrough.
+        form().requestSubmit();
+      }
+      expect(nativeSubmits).toHaveBeenCalledTimes(1);
+      expect(nativeSubmits).toHaveReturnedWith(true);
+      http.expectNone({ method: 'POST', url: `${api}/telematics/devices` });
+      http.expectOne({ method: 'GET', url: url() }).flush(allowed);
+      const post = http.expectOne({ method: 'POST', url: `${api}/telematics/devices` });
+      expect(post.request.body).toEqual({
+        vehicleId: 'synthetic-vehicle',
+        provider: 'GEOMETRIS',
+        serialNumber: 'SYNTHETIC-SERIAL',
+      });
+      expect(component().serial.value).toBe('');
+      post.flush({});
+      vi.advanceTimersByTime(0);
+      http.expectOne(url()).flush(assigned);
+      fixture.detectChanges();
+      expect(window.location.href).toBe(originalUrl);
+      expect(panel()).toBe(originalPanel);
+      expect(panel().textContent).toContain('Awaiting first valid GPS fix');
+      expect(panel().querySelector('form')).toBeNull();
+    },
+  );
+  it('does not submit a blank or invalid serial', () => {
     allow();
-    expect(fixture.nativeElement.querySelector('form')).not.toBeNull();
-    component().serial.setValue('SYNTHETIC-SERIAL');
-    fixture.nativeElement
-      .querySelector('form')
-      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    component().assign();
+    enterSerial('   ');
+    expect(button().disabled).toBe(true);
+    button().click();
+    form().requestSubmit();
+    http.expectNone(url());
     http.expectNone(`${api}/telematics/devices`);
-    http.expectOne(url()).flush(allowed);
-    const post = http.expectOne(`${api}/telematics/devices`);
-    expect(post.request.method).toBe('POST');
-    expect(post.request.body).toEqual({
-      vehicleId: 'synthetic-vehicle',
-      provider: 'GEOMETRIS',
-      serialNumber: 'SYNTHETIC-SERIAL',
-    });
-    expect(component().serial.value).toBe('');
+  });
+  it('rejects repeated submit interactions while the GET and POST are in flight', () => {
+    allow();
+    enterSerial();
+    const renderedForm = form();
+    button().click();
+    const preflight = http.expectOne({ method: 'GET', url: url() });
+    renderedForm.requestSubmit();
+    http.expectNone(url());
+    http.expectNone(`${api}/telematics/devices`);
+    preflight.flush(allowed);
+    const post = http.expectOne({ method: 'POST', url: `${api}/telematics/devices` });
+    renderedForm.requestSubmit();
+    http.expectNone(url());
+    http.expectNone(`${api}/telematics/devices`);
     post.flush({});
     vi.advanceTimersByTime(0);
     http.expectOne(url()).flush(assigned);
-    fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Awaiting first valid GPS fix');
-    expect(fixture.nativeElement.querySelector('form')).toBeNull();
   });
   it('honors permission revocation at preflight without posting', () => {
     allow();
@@ -98,7 +146,8 @@ describe('vehicle onboarding through real HTTP and template entry points', () =>
     'disables writes for failed %s reads and recovers only through authoritative reads',
     (status) => {
       http.expectOne(url()).flush({}, { status, statusText: 'Synthetic failure' });
-      submit();
+      fixture.detectChanges();
+      expect(panel().querySelector('form')).toBeNull();
       http.expectNone(`${api}/telematics/devices`);
       expect(component().state().canAssign).toBe(false);
       component().refresh();
@@ -121,7 +170,8 @@ describe('vehicle onboarding through real HTTP and template entry points', () =>
     http
       .expectOne(url())
       .flush({ status: 'ONLINE', recordedAt: '2026-01-01T01:00:00Z', canAssign: true });
-    submit();
+    fixture.detectChanges();
+    expect(panel().querySelector('form')).toBeNull();
     expect(component().state()).toEqual(unavailableOnboarding());
     http.expectNone(`${api}/telematics/devices`);
   });
@@ -144,7 +194,8 @@ describe('vehicle onboarding through real HTTP and template entry points', () =>
     expect(component().state().canAssign).toBe(false);
     vi.advanceTimersByTime(60000);
     http.expectNone(url());
-    submit();
+    fixture.detectChanges();
+    expect(panel().querySelector('form')).toBeNull();
     http.expectNone(`${api}/telematics/devices`);
     component().refresh();
     vi.advanceTimersByTime(0);
@@ -179,6 +230,7 @@ describe('vehicle onboarding through real HTTP and template entry points', () =>
     fixture.detectChanges();
     vi.advanceTimersByTime(0);
     expect(old.cancelled).toBe(true);
+    expect(() => old.flush({})).toThrow(/cancelled/i);
     http.expectOne(url()).flush({ ...allowed, canAssign: false });
     expect(component().busy()).toBe(false);
     expect(component().serial.value).toBe('');
@@ -192,6 +244,9 @@ describe('vehicle onboarding through real HTTP and template entry points', () =>
     authenticated = false;
     logout.next();
     expect(old.cancelled).toBe(true);
+    expect(() => old.flush({})).toThrow(/cancelled/i);
+    fixture.detectChanges();
+    expect(panel().querySelector('form')).toBeNull();
     component().refresh();
     vi.advanceTimersByTime(60000);
     expect(component().state()).toEqual(unavailableOnboarding());

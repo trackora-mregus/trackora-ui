@@ -1,5 +1,5 @@
 import { Component, DestroyRef, effect, inject, input, signal, untracked } from '@angular/core';
-import { ReactiveFormsModule, FormControl, Validators } from '@angular/forms';
+import { ReactiveFormsModule, FormControl, FormGroup, Validators } from '@angular/forms';
 import { MatCardModule } from '@angular/material/card';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
@@ -55,10 +55,10 @@ import { reportedAtText } from '../../../../shared/models/tracking-presentation'
         <p role="status">{{ message() }}</p>
       }
       @if (state().canAssign && !busy()) {
-        <form (ngSubmit)="assign()">
+        <form [formGroup]="assignmentForm" (ngSubmit)="assign()">
           <mat-form-field
             ><mat-label>Provisioned device serial</mat-label>
-            <input matInput [formControl]="serial" autocomplete="off" maxlength="128" />
+            <input matInput formControlName="serial" autocomplete="off" maxlength="128" />
           </mat-form-field>
           <button mat-flat-button type="submit" [disabled]="serial.invalid">Assign device</button>
         </form>
@@ -91,6 +91,7 @@ export class VehicleOnboardingComponent {
     nonNullable: true,
     validators: [Validators.required, Validators.maxLength(128), Validators.pattern(/\S/)],
   });
+  readonly assignmentForm = new FormGroup({ serial: this.serial });
   readonly time = reportedAtText;
   private readonly cancel = new Subject<void>();
   private polling?: Subscription;
